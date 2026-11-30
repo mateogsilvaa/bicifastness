@@ -75,13 +75,38 @@ function mapa(w, h, { ruta = null, colores = null, fondo = '#0E0F10', margen = 6
     const d = Math.max(Math.abs(a.lon - b.lon) * k, Math.abs(a.lat - b.lat), 0.004);
     escala = Math.min(w, h) * 0.55 / d;
   }
+  // Quien manda en el mapa: el encuadre va a donde hay clanes, no a la ciudad
+  // entera, que los dejaba en un punto del centro. Con margen alrededor y sin
+  // acercarse mas que un barrio.
+  const conDueno = colores && !ruta ? PUNTOS.filter(([cod]) => colores[cod] || colores[String(Number(cod))]).map(([, e]) => e) : [];
+  if (conDueno.length >= 3) {
+    const lo = conDueno.map((e) => e.lon);
+    const la = conDueno.map((e) => e.lat);
+    const lo0 = Math.min(...lo); const lo1 = Math.max(...lo);
+    const la0 = Math.min(...la); const la1 = Math.max(...la);
+    cx = (lo0 + lo1) / 2;
+    cy = (la0 + la1) / 2;
+    const anchoC = Math.max((lo1 - lo0) * k, 0.02) * 1.5;
+    const altoC = Math.max(la1 - la0, 0.02) * 1.5;
+    escala = Math.min((w - margen * 2) / anchoC, (h - margen * 2) / altoC);
+  }
   const px = (e) => [w / 2 + (e.lon - cx) * k * escala, h / 2 - (e.lat - cy) * escala];
-  const puntos = PUNTOS.map(([cod, e]) => {
+  // Con `colores` (quien manda en el mapa), las 685 del mismo tamaño eran una
+  // mancha de puntos: las libres quedan de fondo, finas, y las de cada clan
+  // encima, grandes y con un borde del color del fondo que las separa.
+  const libres = [];
+  const conClan = [];
+  for (const [cod, e] of PUNTOS) {
     const [x, y] = px(e);
-    if (x < -10 || y < -10 || x > w + 10 || y > h + 10) return '';
-    const color = colores?.[cod] || colores?.[String(Number(cod))] || '#3A3B3E';
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${colores ? 7 : 5}" fill="${color}"/>`;
-  }).join('');
+    if (x < -10 || y < -10 || x > w + 10 || y > h + 10) continue;
+    const color = colores?.[cod] || colores?.[String(Number(cod))];
+    const cx = x.toFixed(1);
+    const cy = y.toFixed(1);
+    if (!colores) libres.push(`<circle cx="${cx}" cy="${cy}" r="5" fill="#3A3B3E"/>`);
+    else if (!color) libres.push(`<circle cx="${cx}" cy="${cy}" r="${Math.max(2, w / 360).toFixed(1)}" fill="#2A2B2E"/>`);
+    else conClan.push(`<circle cx="${cx}" cy="${cy}" r="${Math.max(5, w / 100).toFixed(1)}" fill="${color}" stroke="${fondo}" stroke-width="${Math.max(1.5, w / 400).toFixed(1)}"/>`);
+  }
+  const puntos = libres.join('') + conClan.join('');
   let trazo = '';
   if (a && b) {
     const [x1, y1] = px(a);
@@ -290,14 +315,14 @@ const PIEZAS = {
   },
 
   resumen: {
-    titulo: 'Resumen de temporada', formato: '9 × 9:16',
-    nota: 'Las historias del día 1 de cada mes: 9 de 1080 × 1920, con márgenes para lo que tapa Instagram arriba y abajo.',
+    titulo: 'Resumen de temporada', formato: '10 × 9:16',
+    nota: 'Las historias del día 1 de cada mes: 10 de 1080 × 1920, con márgenes para lo que tapa Instagram arriba y abajo.',
     laminas: (d) => laminasResumen(d),
   },
 
   horizontal: {
-    titulo: 'Resumen horizontal', formato: '6 × 1,91:1',
-    nota: 'El formato apaisado: 6 láminas de 1080 × 566.',
+    titulo: 'Resumen horizontal', formato: '7 × 1,91:1',
+    nota: 'El formato apaisado: 7 láminas de 1080 × 566.',
     laminas: (d) => laminasHorizontales(d),
   },
 };
@@ -373,21 +398,21 @@ function laminasResumen(d) {
   return [
     L(`<div style="width:1080px; height:${ALTO}px; background:#1B80E5; color:#fff; ${pad} display:flex; flex-direction:column; position:relative; overflow:hidden; isolation:isolate;">
         <svg width="1080" height="${ALTO}" viewBox="0 0 1080 1440" preserveAspectRatio="xMidYMid slice" style="position:absolute; inset:0; z-index:-1;"><path d="M760 380 A470 470 0 1 1 352 615" fill="none" stroke="#3F95EA" stroke-width="110" stroke-linecap="round"/><circle cx="352" cy="615" r="92" fill="#3F95EA"/></svg>
-        <div style="display:flex; justify-content:space-between; font-size:34px; font-weight:700;"><span>bicifastness</span><span>01/09</span></div>
+        <div style="display:flex; justify-content:space-between; font-size:34px; font-weight:700;"><span>bicifastness</span><span>01/10</span></div>
         <div style="flex:1;"></div>
         <span style="font-size:40px; font-weight:700;">Resumen de temporada</span>
         <span style="font-size:262px; font-weight:800; font-stretch:62%; letter-spacing:-.045em; line-height:.78; margin-top:16px;">${esc(mayus(d.mes))}</span>
         <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-top:40px; font-size:36px; font-weight:700;"><span>${esc(d.periodoTexto)}</span><span style="display:flex; align-items:center; gap:12px;">Sigue${FLECHA('#fff', 44)}</span></div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#F3F1EC; color:#111110; ${pad} display:flex; flex-direction:column;">
-        ${cab(`Madrid en ${d.mes}`, 2, 9, '#6E6C66')}
+        ${cab(`Madrid en ${d.mes}`, 2, 10, '#6E6C66')}
         <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1.25fr 1fr 1fr; margin-top:60px; border-top:3px solid #111110;">
           <div style="grid-column:1/-1; display:flex; flex-direction:column; justify-content:center; border-bottom:3px solid #111110;"><span style="font-size:260px; font-weight:800; font-stretch:62%; letter-spacing:-.04em; line-height:.8; color:#1466C2;">${esc(miles(d.km))} km</span><span style="font-size:40px; font-weight:700; margin-top:18px;">pedaleados entre todos.${d.km > 40075 ? ' Más de una vuelta al mundo.' : ''}</span></div>
           ${d.cifras.map((c, i) => `<div style="display:flex; flex-direction:column; justify-content:center; gap:10px; border-bottom:3px solid #111110; border-left:${i % 2 ? '3px solid #111110' : 'none'}; padding-left:${i % 2 ? '40px' : '0'};"><span style="font-size:130px; font-weight:800; font-stretch:68%; line-height:.82;">${esc(c.v)}</span><span style="font-size:34px; color:#55534D; line-height:1.2;">${esc(c.t)}</span></div>`).join('')}
         </div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Campeones por modo', 3, 9)}
+        ${cab('Campeones por modo', 3, 10)}
         <div style="flex:1;"></div>
         ${d.campeones.map((c) => `<div style="border-top:3px solid #3A3B3E; padding:36px 0 40px; display:grid; grid-template-columns:1fr auto; gap:8px 24px; align-items:end;">
             <span style="font-size:32px; font-weight:700; color:#5AA8F2;">${esc(c.modo)}</span><span style="font-size:32px; color:#B3B2AE; text-align:right;">${esc(c.uni)}</span>
@@ -397,7 +422,7 @@ function laminasResumen(d) {
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#0E0F10; color:#F2F1EE; box-sizing:border-box; display:flex; flex-direction:column; position:relative;">
         <div style="position:absolute; left:0; right:0; top:0; height:1240px;">${mapa(1080, 1240, { colores: d.coloresMapa })}</div>
-        <div style="position:relative; padding:220px 84px 0;">${cab('Quién manda en el mapa', 4, 9)}</div>
+        <div style="position:relative; padding:220px 84px 0;">${cab('Quién manda en el mapa', 4, 10)}</div>
         <div style="flex:1;"></div>
         <div style="position:relative; background:#0E0F10; padding:50px 84px 260px; display:flex; flex-direction:column; gap:26px;">
           <div style="display:flex; height:36px; gap:4px;">${d.clanes.map((c) => `<span style="flex:${Math.max(1, c.v)}; background:${c.c};"></span>`).join('')}<span style="flex:${Math.max(1, d.libres)}; background:#3A3B3E;"></span></div>
@@ -406,7 +431,7 @@ function laminasResumen(d) {
         </div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#F3F1EC; color:#111110; ${pad} display:flex; flex-direction:column; gap:40px; justify-content:space-between;">
-        <div style="margin-bottom:60px;">${cab('Clanes · cómo van', 5, 9, '#6E6C66')}</div>
+        <div style="margin-bottom:60px;">${cab('Clanes · cómo van', 5, 10, '#6E6C66')}</div>
         ${d.clanMov.map((c) => `<div style="border-top:3px solid #111110; padding-top:30px; display:grid; grid-template-columns:auto 1fr; gap:6px 30px; align-items:center;">
             <span style="grid-row:span 2; width:120px; height:120px; border-radius:30px; background:${c.c}; color:#fff; display:flex; align-items:center; justify-content:center; font-size:44px; font-weight:800;">${esc(c.ini)}</span>
             <span style="font-size:34px; color:#55534D;">${esc(c.t)}</span>
@@ -416,7 +441,7 @@ function laminasResumen(d) {
         <span style="font-size:34px; color:#55534D; line-height:1.35;">${d.disputadas ? `Estaciones en disputa ahora mismo: <strong style="color:#111110;">${esc(d.disputadas)}</strong>.` : 'Ninguna estación en disputa ahora mismo.'}</span>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Ganadores de cada liga', 6, 9)}
+        ${cab('Ganadores de cada liga', 6, 10)}
         <div style="flex:1;"></div>
         ${[...NIVELES].reverse().map((k, i) => {
     const g = d.ganadores[k];
@@ -428,7 +453,7 @@ function laminasResumen(d) {
   }).join('')}
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#1B80E5; color:#fff; ${pad} display:flex; flex-direction:column;">
-        ${cab('Las rutas más peleadas', 7, 9, '#fff')}
+        ${cab('Las rutas más peleadas', 7, 10, '#fff')}
         <div style="flex:1;"></div>
         ${d.rutasMes.slice(0, 4).map((r) => `<div style="border-top:3px solid #fff; padding:30px 0 34px; display:grid; grid-template-columns:1fr auto; gap:8px 24px; align-items:end;">
             <span style="font-size:52px; font-weight:800; letter-spacing:-.02em; line-height:1.05;">${esc(r.a)} → ${esc(r.b)}</span>
@@ -436,15 +461,28 @@ function laminasResumen(d) {
             <span style="font-size:30px;">${esc(r.info)}</span>
           </div>`).join('')}
       </div>`),
+    L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
+        ${cab('Los rankings del mes', 8, 10)}
+        <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:24px; margin-top:60px;">
+          ${d.rankingsMes.map((x, i) => `<div style="background:${i === 0 ? '#1B80E5' : '#18191B'}; color:${i === 0 ? '#fff' : '#F2F1EE'}; border-radius:36px; padding:40px; display:flex; flex-direction:column; gap:22px;">
+            <span style="font-size:44px; font-weight:800; letter-spacing:-.02em;">${esc(x.titulo)}</span>
+            <div style="flex:1;"></div>
+            ${(x.podio.length ? x.podio : [{ n: '—', v: '' }]).map((f, j) => `<div style="display:grid; grid-template-columns:44px 1fr; gap:6px 14px; align-items:baseline; border-top:2px solid ${i === 0 ? 'rgba(255,255,255,.35)' : '#2D2E31'}; padding-top:16px;">
+              <span style="font-size:${j ? 40 : 56}px; font-weight:800; font-stretch:68%; color:${i === 0 ? '#fff' : '#5AA8F2'};">${j + 1}</span>
+              <span style="display:flex; flex-direction:column; gap:2px; min-width:0;"><span style="font-size:${j ? 32 : 40}px; font-weight:800; letter-spacing:-.02em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(f.n)}</span><span style="font-size:28px; ${i === 0 ? '' : 'color:#B3B2AE;'}">${f.v ? `${esc(f.v)} ${esc(x.uni)}` : ''}</span></span>
+            </div>`).join('')}
+          </div>`).join('')}
+        </div>
+      </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#F3F1EC; color:#111110; ${pad} display:flex; flex-direction:column;">
-        ${cab(`Los momentos de ${d.mes}`, 8, 9, '#6E6C66')}
+        ${cab(`Los momentos de ${d.mes}`, 9, 10, '#6E6C66')}
         <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:60px;">
           <div style="grid-column:1/-1; background:#111110; color:#F2F1EE; border-radius:36px; padding:44px; display:flex; justify-content:space-between; align-items:flex-end;"><span style="display:flex; flex-direction:column; gap:8px;"><span style="font-size:32px; color:#B3B2AE;">El viaje con más puntos</span><span style="font-size:52px; font-weight:800;">${esc(d.viaje ? piloto(d.viaje.username || 'Piloto') : '—')}</span><span style="font-size:30px; color:#B3B2AE;">${d.viaje ? `${esc(corto(nombreDe(tramoDe(d.viaje.ruta)[0])))} → ${esc(corto(nombreDe(tramoDe(d.viaje.ruta)[1])))} · ${esc(formatearTiempo(d.viaje.tiempoSegundos))}` : ''}</span></span><span style="font-size:180px; font-weight:800; font-stretch:62%; line-height:.8; color:#5AA8F2;">${d.viaje ? `+${esc(miles(d.viaje.puntos))}` : ''}</span></div>
           ${d.hitos.map((h) => `<div style="background:#fff; border-radius:36px; padding:40px; display:flex; flex-direction:column; justify-content:space-between;"><span style="font-size:30px; color:#55534D; line-height:1.25;">${esc(h.t)}</span><span style="display:flex; flex-direction:column; gap:6px;"><span style="font-size:110px; font-weight:800; font-stretch:64%; line-height:.82;">${esc(h.v)}</span><span style="font-size:32px; font-weight:700;">${esc(h.n)}</span></span></div>`).join('')}
         </div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Top 5 BiciRating', 9, 9)}
+        ${cab('Top 5 BiciRating', 10, 10)}
         <div style="margin-top:50px; display:flex; flex-direction:column;">
           ${d.top.slice(0, 5).map((t) => `<div style="display:grid; grid-template-columns:100px 1fr auto; gap:20px; align-items:center; height:126px; border-bottom:2px solid #2D2E31;"><span style="font-size:76px; font-weight:800; font-stretch:68%; color:#5AA8F2;">${esc(t.p)}</span><span style="font-size:52px; font-weight:700;">${esc(t.n)}</span><span style="font-size:64px; font-weight:800; font-stretch:72%;">${esc(t.v)}</span></div>`).join('')}
         </div>
@@ -454,7 +492,7 @@ function laminasResumen(d) {
   ];
 }
 
-/** 13h · Carrusel horizontal de 6, 1080 x 566. */
+/** 13h · Carrusel horizontal de 7, 1080 x 566. */
 function laminasHorizontales(d) {
   const H = (html) => ({ w: 1080, h: 566, html });
   const hCifras = [
@@ -465,7 +503,7 @@ function laminasHorizontales(d) {
     H(`<div style="width:1080px; height:566px; display:grid; grid-template-columns:600px 1fr; background:#111110;">
         <div style="background:#1B80E5; color:#fff; padding:44px 48px; display:flex; flex-direction:column; justify-content:space-between; position:relative; overflow:hidden; isolation:isolate;">
           <svg width="600" height="566" viewBox="0 0 600 566" style="position:absolute; inset:0; z-index:-1;"><path d="M470 120 A300 300 0 1 1 210 270" fill="none" stroke="#3F95EA" stroke-width="70" stroke-linecap="round"/><circle cx="210" cy="270" r="58" fill="#3F95EA"/></svg>
-          <div style="display:flex; justify-content:space-between; font-size:24px; font-weight:700;"><span>bicifastness</span><span>01/06</span></div>
+          <div style="display:flex; justify-content:space-between; font-size:24px; font-weight:700;"><span>bicifastness</span><span>01/07</span></div>
           <div style="display:flex; flex-direction:column; gap:10px;"><span style="font-size:26px; font-weight:700;">Resumen de temporada</span><span style="font-size:142px; font-weight:800; font-stretch:62%; letter-spacing:-.045em; line-height:.78;">${esc(mayus(d.mes))}</span><span style="font-size:24px; font-weight:700; margin-top:8px;">${esc(d.periodoTexto)} · desliza →</span></div>
         </div>
         <div style="color:#F2F1EE; display:grid; grid-template-rows:repeat(4,1fr);">
@@ -482,7 +520,7 @@ function laminasHorizontales(d) {
     H(`<div style="width:1080px; height:566px; background:#0E0F10; color:#F2F1EE; display:grid; grid-template-columns:520px 1fr;">
         <div style="position:relative;">${mapa(520, 566, { colores: d.coloresMapa, margen: 20 })}<span style="position:absolute; left:36px; top:36px; font-size:24px; font-weight:700; background:#0E0F10; padding:8px 14px; border-radius:10px;">Quién manda en el mapa</span></div>
         <div style="padding:36px 40px; display:grid; grid-template-rows:auto repeat(5,1fr); align-items:center;">
-          <div style="display:flex; justify-content:space-between; font-size:22px; color:#B3B2AE; padding-bottom:10px;"><span>Clanes · estaciones de ${esc(d.totalEstaciones)}</span><span>03/06</span></div>
+          <div style="display:flex; justify-content:space-between; font-size:22px; color:#B3B2AE; padding-bottom:10px;"><span>Clanes · estaciones de ${esc(d.totalEstaciones)}</span><span>03/07</span></div>
           ${[...d.clanes.slice(0, 5), ...Array(Math.max(0, 5 - d.clanes.length)).fill(null)].map((c, i) => (c ? `<div style="display:grid; grid-template-columns:30px 1fr auto; gap:14px; align-items:center; height:100%; border-top:2px solid #2D2E31;">
               <span style="font-size:30px; font-weight:800; font-stretch:72%; color:#8B8A87;">${i + 1}</span>
               <span style="display:flex; flex-direction:column; gap:6px;"><span style="font-size:28px; font-weight:${i === 0 ? 800 : 600};">${esc(c.n)}</span><span style="display:block; height:8px; width:${(c.v / Math.max(1, d.clanes[0].v)) * 100}%; background:${c.c};"></span></span>
@@ -500,9 +538,10 @@ function laminasHorizontales(d) {
           </div>`;
   }).join('')}
       </div>`),
-    H(`<div style="width:1080px; height:566px; background:#1B80E5; color:#fff; display:grid; grid-template-columns:repeat(4,1fr);">
-        ${d.rutasMes.slice(0, 4).map((r) => `<div style="padding:40px 30px; display:flex; flex-direction:column; justify-content:space-between; border-left:2px solid rgba(255,255,255,.35);">
-            <span style="font-size:20px; font-weight:700;">Ruta más peleada</span>
+    H(`<div style="width:1080px; height:566px; background:#1B80E5; color:#fff; display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:auto 1fr;">
+        <div style="grid-column:1/-1; padding:30px 30px 0; display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:30px; font-weight:800; letter-spacing:-.02em;">Rutas más peleadas</span><span style="font-size:20px; font-weight:700;">${esc(mayus(d.mes))} · 05/07</span></div>
+        ${d.rutasMes.slice(0, 4).map((r, i) => `<div style="padding:24px 30px 36px; display:flex; flex-direction:column; justify-content:space-between; border-left:${i ? '2px solid rgba(255,255,255,.35)' : 'none'};">
+            <span style="font-size:40px; font-weight:800; font-stretch:66%; line-height:1; opacity:.6;">${i + 1}</span>
             <span style="font-size:34px; font-weight:800; letter-spacing:-.02em; line-height:1.05;">${esc(r.a)}<br/>→ ${esc(r.b)}</span>
             <span style="font-size:96px; font-weight:800; font-stretch:62%; letter-spacing:-.02em; line-height:.8;">${esc(r.t)}</span>
             <span style="font-size:19px; line-height:1.3;">${esc(r.info)}</span>
@@ -511,6 +550,16 @@ function laminasHorizontales(d) {
     H(`<div style="width:1080px; height:566px; background:#F3F1EC; color:#111110; display:grid; grid-template-columns:1.25fr 1fr 1fr; grid-template-rows:1fr 1fr; gap:14px; padding:14px; box-sizing:border-box;">
         <div style="grid-row:span 2; background:#111110; color:#F2F1EE; border-radius:24px; padding:34px; display:flex; flex-direction:column; justify-content:space-between;"><span style="font-size:22px; color:#B3B2AE;">El viaje con más puntos</span><span style="font-size:170px; font-weight:800; font-stretch:60%; line-height:.8; color:#5AA8F2;">${d.viaje ? `+${esc(miles(d.viaje.puntos))}` : '—'}</span><span style="display:flex; flex-direction:column; gap:4px;"><span style="font-size:36px; font-weight:800;">${esc(d.viaje ? piloto(d.viaje.username || 'Piloto') : '')}</span><span style="font-size:20px; color:#B3B2AE;">${d.viaje ? `${esc(corto(nombreDe(tramoDe(d.viaje.ruta)[0])))} → ${esc(corto(nombreDe(tramoDe(d.viaje.ruta)[1])))} · ${esc(formatearTiempo(d.viaje.tiempoSegundos))}` : ''}</span></span></div>
         ${d.hitos.map((h) => `<div style="background:#fff; border-radius:24px; padding:26px; display:flex; flex-direction:column; justify-content:space-between;"><span style="font-size:19px; color:#55534D; line-height:1.25;">${esc(h.t)}</span><span style="display:flex; flex-direction:column; gap:2px;"><span style="font-size:70px; font-weight:800; font-stretch:62%; line-height:.82;">${esc(h.v)}</span><span style="font-size:20px; font-weight:700;">${esc(h.n)}</span></span></div>`).join('')}
+      </div>`),
+    H(`<div style="width:1080px; height:566px; background:#111110; color:#F2F1EE; display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:auto 1fr; gap:2px;">
+        <div style="grid-column:1/-1; padding:30px 30px 18px; display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:30px; font-weight:800; letter-spacing:-.02em;">Los rankings de ${esc(d.mes)}</span><span style="font-size:20px; color:#B3B2AE;">07/07 · bicifastness.es</span></div>
+        ${d.rankingsMes.map((x, i) => `<div style="background:${i === 0 ? '#1B80E5' : '#18191B'}; padding:26px 26px 30px; display:flex; flex-direction:column; justify-content:space-between;">
+            <span style="font-size:26px; font-weight:800;">${esc(x.titulo)}</span>
+            ${(x.podio.length ? x.podio : [{ n: '—', v: '' }]).map((f, j) => `<div style="display:grid; grid-template-columns:30px 1fr; gap:10px; align-items:baseline; border-top:2px solid ${i === 0 ? 'rgba(255,255,255,.35)' : '#2D2E31'}; padding-top:10px;">
+              <span style="font-size:${j ? 28 : 38}px; font-weight:800; font-stretch:68%; color:${i === 0 ? '#fff' : '#5AA8F2'};">${j + 1}</span>
+              <span style="display:flex; flex-direction:column; min-width:0;"><span style="font-size:${j ? 20 : 24}px; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(f.n)}</span><span style="font-size:17px; color:${i === 0 ? '#fff' : '#B3B2AE'};">${f.v ? `${esc(f.v)} ${esc(x.uni)}` : ''}</span></span>
+            </div>`).join('')}
+          </div>`).join('')}
       </div>`),
   ];
 }
@@ -596,6 +645,14 @@ function datosDePiezas() {
   });
 
   const top = r.general.slice(0, 10).map((f, i) => ({ p: String(i + 1), n: n(f), c: colorClan(f.clan), v: miles(f.puntos) }));
+
+  // El podio de cada ranking de la web, para la lamina de los rankings.
+  const rankingsMes = [
+    { m: 'general', titulo: 'General', uni: 'pts', v: (f) => miles(f.puntos) },
+    { m: 'sprint', titulo: 'Sprint', uni: 'pts', v: (f) => miles(f.puntos) },
+    { m: 'fondo', titulo: 'Fondo', uni: 'km', v: (f) => miles(f.puntos) },
+    { m: 'constancia', titulo: 'Constancia', uni: 'días', v: (f) => String(f.puntos) },
+  ].map((x) => ({ titulo: x.titulo, uni: x.uni, podio: (r[x.m] || []).slice(0, 3).map((f) => ({ n: n(f), v: x.v(f) })) }));
 
   const mesTexto = hoy.slice(0, 7);
   const v = crudo.viajes.find((x) => String(x.fechaViaje || '').startsWith(mesTexto)) || null;
@@ -687,7 +744,7 @@ function datosDePiezas() {
     cierre: `${mayus(MESES[mesN % 12])} empieza el día 1`,
     periodoTexto: `1 – ${ultimo} ${MESES_CORTOS[mesN - 1]} ${anio}`,
     semana: `Semana ${numSemana} · ${fc(lunes)} – ${fc(domingo)}`,
-    campeones, top, viaje, rutas, rutasMes: rutas, ganadores, hitos, km, cifras,
+    campeones, top, viaje, rutas, rutasMes: rutas, ganadores, hitos, km, cifras, rankingsMes,
     pilotos: crudo.portada?.pilotos || 0,
     clanes, clanMov, coloresMapa, totalEstaciones, numClanes: Object.keys(clanesInfo).length, dominadas, disputadas,
     libres: Math.max(0, totalEstaciones - dominadas),

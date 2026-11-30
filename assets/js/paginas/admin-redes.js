@@ -316,13 +316,13 @@ const PIEZAS = {
 
   resumen: {
     titulo: 'Resumen de temporada', formato: '10 × 9:16',
-    nota: 'Las historias del día 1 de cada mes: 10 de 1080 × 1920, con márgenes para lo que tapa Instagram arriba y abajo.',
+    nota: 'Las historias del día 1 de cada mes (elige el mes recién cerrado en Periodo): hasta 10 de 1080 × 1920, con márgenes para lo que tapa Instagram arriba y abajo.',
     laminas: (d) => laminasResumen(d),
   },
 
   horizontal: {
     titulo: 'Resumen horizontal', formato: '7 × 1,91:1',
-    nota: 'El formato apaisado: 7 láminas de 1080 × 566.',
+    nota: 'El formato apaisado: hasta 7 láminas de 1080 × 566 (la de ganadores de liga sale si hay ganador en dos divisiones o más).',
     laminas: (d) => laminasHorizontales(d),
   },
 };
@@ -384,7 +384,18 @@ function vacia(w, h, texto) {
   return { w, h, html: `<div style="width:${w}px; height:${h}px; background:#111110; color:#B3B2AE; display:flex; align-items:center; justify-content:center; padding:84px; box-sizing:border-box; font-size:44px; font-weight:700; text-align:center;">${esc(texto)}</div>` };
 }
 
-const cab = (izq, num, total, color = '#8B8A87') => `<div style="display:flex; justify-content:space-between; font-size:34px; font-weight:700;"><span>${esc(izq)}</span><span style="color:${color};">${String(num).padStart(2, '0')}/${String(total).padStart(2, '0')}</span></div>`;
+const NUM = '%%NUM%%';
+const cab = (izq, color = '#8B8A87') => `<div style="display:flex; justify-content:space-between; font-size:34px; font-weight:700;"><span>${esc(izq)}</span><span style="color:${color};">${NUM}</span></div>`;
+
+/** La lamina de ganadores de liga, solo con ganador en dos divisiones o mas. */
+const conLigas = (d) => Object.keys(d.ganadores || {}).length >= 2;
+
+/** Quita las que no salen y numera las demas ("03/09"). */
+function numerar(laminas) {
+  const salen = laminas.filter(Boolean);
+  const dos = (n) => String(n).padStart(2, '0');
+  return salen.map((l, i) => ({ ...l, html: l.html.split(NUM).join(`${dos(i + 1)}/${dos(salen.length)}`) }));
+}
 
 /**
  * 13g · Las 9 del resumen de temporada, en historias de 1080 x 1920. Es el
@@ -395,24 +406,24 @@ function laminasResumen(d) {
   const ALTO = 1920;
   const L = (html) => ({ w: 1080, h: ALTO, html });
   const pad = 'padding:220px 84px 260px; box-sizing:border-box;';
-  return [
+  return numerar([
     L(`<div style="width:1080px; height:${ALTO}px; background:#1B80E5; color:#fff; ${pad} display:flex; flex-direction:column; position:relative; overflow:hidden; isolation:isolate;">
         <svg width="1080" height="${ALTO}" viewBox="0 0 1080 1440" preserveAspectRatio="xMidYMid slice" style="position:absolute; inset:0; z-index:-1;"><path d="M760 380 A470 470 0 1 1 352 615" fill="none" stroke="#3F95EA" stroke-width="110" stroke-linecap="round"/><circle cx="352" cy="615" r="92" fill="#3F95EA"/></svg>
-        <div style="display:flex; justify-content:space-between; font-size:34px; font-weight:700;"><span>bicifastness</span><span>01/10</span></div>
+        <div style="display:flex; justify-content:space-between; font-size:34px; font-weight:700;"><span>bicifastness</span><span>${NUM}</span></div>
         <div style="flex:1;"></div>
         <span style="font-size:40px; font-weight:700;">Resumen de temporada</span>
         <span style="font-size:262px; font-weight:800; font-stretch:62%; letter-spacing:-.045em; line-height:.78; margin-top:16px;">${esc(mayus(d.mes))}</span>
         <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-top:40px; font-size:36px; font-weight:700;"><span>${esc(d.periodoTexto)}</span><span style="display:flex; align-items:center; gap:12px;">Sigue${FLECHA('#fff', 44)}</span></div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#F3F1EC; color:#111110; ${pad} display:flex; flex-direction:column;">
-        ${cab(`Madrid en ${d.mes}`, 2, 10, '#6E6C66')}
+        ${cab(`Madrid en ${d.mes}`, '#6E6C66')}
         <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1.25fr 1fr 1fr; margin-top:60px; border-top:3px solid #111110;">
           <div style="grid-column:1/-1; display:flex; flex-direction:column; justify-content:center; border-bottom:3px solid #111110;"><span style="font-size:260px; font-weight:800; font-stretch:62%; letter-spacing:-.04em; line-height:.8; color:#1466C2;">${esc(miles(d.km))} km</span><span style="font-size:40px; font-weight:700; margin-top:18px;">pedaleados entre todos.${d.km > 40075 ? ' Más de una vuelta al mundo.' : ''}</span></div>
           ${d.cifras.map((c, i) => `<div style="display:flex; flex-direction:column; justify-content:center; gap:10px; border-bottom:3px solid #111110; border-left:${i % 2 ? '3px solid #111110' : 'none'}; padding-left:${i % 2 ? '40px' : '0'};"><span style="font-size:130px; font-weight:800; font-stretch:68%; line-height:.82;">${esc(c.v)}</span><span style="font-size:34px; color:#55534D; line-height:1.2;">${esc(c.t)}</span></div>`).join('')}
         </div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Campeones por modo', 3, 10)}
+        ${cab('Campeones por modo')}
         <div style="flex:1;"></div>
         ${d.campeones.map((c) => `<div style="border-top:3px solid #3A3B3E; padding:36px 0 40px; display:grid; grid-template-columns:1fr auto; gap:8px 24px; align-items:end;">
             <span style="font-size:32px; font-weight:700; color:#5AA8F2;">${esc(c.modo)}</span><span style="font-size:32px; color:#B3B2AE; text-align:right;">${esc(c.uni)}</span>
@@ -422,7 +433,7 @@ function laminasResumen(d) {
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#0E0F10; color:#F2F1EE; box-sizing:border-box; display:flex; flex-direction:column; position:relative;">
         <div style="position:absolute; left:0; right:0; top:0; height:1240px;">${mapa(1080, 1240, { colores: d.coloresMapa })}</div>
-        <div style="position:relative; padding:220px 84px 0;">${cab('Quién manda en el mapa', 4, 10)}</div>
+        <div style="position:relative; padding:220px 84px 0;">${cab('Quién manda en el mapa')}</div>
         <div style="flex:1;"></div>
         <div style="position:relative; background:#0E0F10; padding:50px 84px 260px; display:flex; flex-direction:column; gap:26px;">
           <div style="display:flex; height:36px; gap:4px;">${d.clanes.map((c) => `<span style="flex:${Math.max(1, c.v)}; background:${c.c};"></span>`).join('')}<span style="flex:${Math.max(1, d.libres)}; background:#3A3B3E;"></span></div>
@@ -431,7 +442,7 @@ function laminasResumen(d) {
         </div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#F3F1EC; color:#111110; ${pad} display:flex; flex-direction:column; gap:40px; justify-content:space-between;">
-        <div style="margin-bottom:60px;">${cab('Clanes · cómo van', 5, 10, '#6E6C66')}</div>
+        <div style="margin-bottom:60px;">${cab('Clanes · cómo van', '#6E6C66')}</div>
         ${d.clanMov.map((c) => `<div style="border-top:3px solid #111110; padding-top:30px; display:grid; grid-template-columns:auto 1fr; gap:6px 30px; align-items:center;">
             <span style="grid-row:span 2; width:120px; height:120px; border-radius:30px; background:${c.c}; color:#fff; display:flex; align-items:center; justify-content:center; font-size:44px; font-weight:800;">${esc(c.ini)}</span>
             <span style="font-size:34px; color:#55534D;">${esc(c.t)}</span>
@@ -440,8 +451,8 @@ function laminasResumen(d) {
         <div style="flex:1;"></div>
         <span style="font-size:34px; color:#55534D; line-height:1.35;">${d.disputadas ? `Estaciones en disputa ahora mismo: <strong style="color:#111110;">${esc(d.disputadas)}</strong>.` : 'Ninguna estación en disputa ahora mismo.'}</span>
       </div>`),
-    L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Ganadores de cada liga', 6, 10)}
+    conLigas(d) && L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
+        ${cab('Ganadores de cada liga')}
         <div style="flex:1;"></div>
         ${[...NIVELES].reverse().map((k, i) => {
     const g = d.ganadores[k];
@@ -453,7 +464,7 @@ function laminasResumen(d) {
   }).join('')}
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#1B80E5; color:#fff; ${pad} display:flex; flex-direction:column;">
-        ${cab('Las rutas más peleadas', 7, 10, '#fff')}
+        ${cab('Las rutas más peleadas', '#fff')}
         <div style="flex:1;"></div>
         ${d.rutasMes.slice(0, 4).map((r) => `<div style="border-top:3px solid #fff; padding:30px 0 34px; display:grid; grid-template-columns:1fr auto; gap:8px 24px; align-items:end;">
             <span style="font-size:52px; font-weight:800; letter-spacing:-.02em; line-height:1.05;">${esc(r.a)} → ${esc(r.b)}</span>
@@ -462,34 +473,33 @@ function laminasResumen(d) {
           </div>`).join('')}
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Los rankings del mes', 8, 10)}
-        <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:24px; margin-top:60px;">
-          ${d.rankingsMes.map((x, i) => `<div style="background:${i === 0 ? '#1B80E5' : '#18191B'}; color:${i === 0 ? '#fff' : '#F2F1EE'}; border-radius:36px; padding:40px; display:flex; flex-direction:column; gap:22px;">
-            <span style="font-size:44px; font-weight:800; letter-spacing:-.02em;">${esc(x.titulo)}</span>
-            <div style="flex:1;"></div>
-            ${(x.podio.length ? x.podio : [{ n: '—', v: '' }]).map((f, j) => `<div style="display:grid; grid-template-columns:44px 1fr; gap:6px 14px; align-items:baseline; border-top:2px solid ${i === 0 ? 'rgba(255,255,255,.35)' : '#2D2E31'}; padding-top:16px;">
-              <span style="font-size:${j ? 40 : 56}px; font-weight:800; font-stretch:68%; color:${i === 0 ? '#fff' : '#5AA8F2'};">${j + 1}</span>
-              <span style="display:flex; flex-direction:column; gap:2px; min-width:0;"><span style="font-size:${j ? 32 : 40}px; font-weight:800; letter-spacing:-.02em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(f.n)}</span><span style="font-size:28px; ${i === 0 ? '' : 'color:#B3B2AE;'}">${f.v ? `${esc(f.v)} ${esc(x.uni)}` : ''}</span></span>
-            </div>`).join('')}
-          </div>`).join('')}
-        </div>
+        ${cab(`Los rankings de ${d.mes}`)}
+        <div style="flex:1;"></div>
+        ${d.rankingsMes.map((x) => {
+    const [g, ...resto] = x.podio;
+    return `<div style="border-top:3px solid #3A3B3E; padding:34px 0 38px; display:grid; grid-template-columns:1fr auto; gap:10px 24px; align-items:end;">
+            <span style="font-size:32px; font-weight:700; color:#5AA8F2;">${esc(x.titulo)}</span><span style="font-size:32px; color:#B3B2AE; text-align:right;">${esc(x.uni)}</span>
+            <span style="font-size:76px; font-weight:800; font-stretch:88%; letter-spacing:-.035em; line-height:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(g ? g.n : '—')}</span><span style="font-size:132px; font-weight:800; font-stretch:64%; line-height:.8;">${esc(g ? g.v : '')}</span>
+            <span style="grid-column:1/-1; font-size:30px; color:#B3B2AE; min-height:40px;">${resto.map((f, j) => `<strong style="color:#F2F1EE;">${j + 2}.</strong> ${esc(f.n)} · ${esc(f.v)}`).join('&nbsp;&nbsp;&nbsp;')}</span>
+          </div>`;
+  }).join('')}
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#F3F1EC; color:#111110; ${pad} display:flex; flex-direction:column;">
-        ${cab(`Los momentos de ${d.mes}`, 9, 10, '#6E6C66')}
+        ${cab(`Los momentos de ${d.mes}`, '#6E6C66')}
         <div style="flex:1; display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:60px;">
           <div style="grid-column:1/-1; background:#111110; color:#F2F1EE; border-radius:36px; padding:44px; display:flex; justify-content:space-between; align-items:flex-end;"><span style="display:flex; flex-direction:column; gap:8px;"><span style="font-size:32px; color:#B3B2AE;">El viaje con más puntos</span><span style="font-size:52px; font-weight:800;">${esc(d.viaje ? piloto(d.viaje.username || 'Piloto') : '—')}</span><span style="font-size:30px; color:#B3B2AE;">${d.viaje ? `${esc(corto(nombreDe(tramoDe(d.viaje.ruta)[0])))} → ${esc(corto(nombreDe(tramoDe(d.viaje.ruta)[1])))} · ${esc(formatearTiempo(d.viaje.tiempoSegundos))}` : ''}</span></span><span style="font-size:180px; font-weight:800; font-stretch:62%; line-height:.8; color:#5AA8F2;">${d.viaje ? `+${esc(miles(d.viaje.puntos))}` : ''}</span></div>
           ${d.hitos.map((h) => `<div style="background:#fff; border-radius:36px; padding:40px; display:flex; flex-direction:column; justify-content:space-between;"><span style="font-size:30px; color:#55534D; line-height:1.25;">${esc(h.t)}</span><span style="display:flex; flex-direction:column; gap:6px;"><span style="font-size:110px; font-weight:800; font-stretch:64%; line-height:.82;">${esc(h.v)}</span><span style="font-size:32px; font-weight:700;">${esc(h.n)}</span></span></div>`).join('')}
         </div>
       </div>`),
     L(`<div style="width:1080px; height:${ALTO}px; background:#111110; color:#F2F1EE; ${pad} display:flex; flex-direction:column;">
-        ${cab('Top 5 BiciRating', 10, 10)}
+        ${cab(d.cerrada ? `Top 5 de ${d.mes}` : 'Top 5 BiciRating')}
         <div style="margin-top:50px; display:flex; flex-direction:column;">
           ${d.top.slice(0, 5).map((t) => `<div style="display:grid; grid-template-columns:100px 1fr auto; gap:20px; align-items:center; height:126px; border-bottom:2px solid #2D2E31;"><span style="font-size:76px; font-weight:800; font-stretch:68%; color:#5AA8F2;">${esc(t.p)}</span><span style="font-size:52px; font-weight:700;">${esc(t.n)}</span><span style="font-size:64px; font-weight:800; font-stretch:72%;">${esc(t.v)}</span></div>`).join('')}
         </div>
         <div style="flex:1;"></div>
         <div style="background:#1B80E5; color:#fff; border-radius:36px; padding:44px; display:flex; flex-direction:column; gap:10px;"><span style="font-size:72px; font-weight:800; font-stretch:84%; letter-spacing:-.035em; line-height:1;">${esc(mayus(d.mesSiguiente))} empieza de cero.</span><span style="font-size:36px;">Todos a 0 puntos. Sube tu primer trayecto en bicifastness.es</span></div>
       </div>`),
-  ];
+  ]);
 }
 
 /** 13h · Carrusel horizontal de 7, 1080 x 566. */
@@ -499,11 +509,11 @@ function laminasHorizontales(d) {
     { v: `${miles(d.km)} km`, t: 'pedaleados entre todos', col: '#5AA8F2' },
     ...d.cifras.slice(0, 3).map((c) => ({ v: c.v, t: c.t, col: '#F2F1EE' })),
   ];
-  return [
+  return numerar([
     H(`<div style="width:1080px; height:566px; display:grid; grid-template-columns:600px 1fr; background:#111110;">
         <div style="background:#1B80E5; color:#fff; padding:44px 48px; display:flex; flex-direction:column; justify-content:space-between; position:relative; overflow:hidden; isolation:isolate;">
           <svg width="600" height="566" viewBox="0 0 600 566" style="position:absolute; inset:0; z-index:-1;"><path d="M470 120 A300 300 0 1 1 210 270" fill="none" stroke="#3F95EA" stroke-width="70" stroke-linecap="round"/><circle cx="210" cy="270" r="58" fill="#3F95EA"/></svg>
-          <div style="display:flex; justify-content:space-between; font-size:24px; font-weight:700;"><span>bicifastness</span><span>01/07</span></div>
+          <div style="display:flex; justify-content:space-between; font-size:24px; font-weight:700;"><span>bicifastness</span><span>${NUM}</span></div>
           <div style="display:flex; flex-direction:column; gap:10px;"><span style="font-size:26px; font-weight:700;">Resumen de temporada</span><span style="font-size:142px; font-weight:800; font-stretch:62%; letter-spacing:-.045em; line-height:.78;">${esc(mayus(d.mes))}</span><span style="font-size:24px; font-weight:700; margin-top:8px;">${esc(d.periodoTexto)} · desliza →</span></div>
         </div>
         <div style="color:#F2F1EE; display:grid; grid-template-rows:repeat(4,1fr);">
@@ -520,7 +530,7 @@ function laminasHorizontales(d) {
     H(`<div style="width:1080px; height:566px; background:#0E0F10; color:#F2F1EE; display:grid; grid-template-columns:520px 1fr;">
         <div style="position:relative;">${mapa(520, 566, { colores: d.coloresMapa, margen: 20 })}<span style="position:absolute; left:36px; top:36px; font-size:24px; font-weight:700; background:#0E0F10; padding:8px 14px; border-radius:10px;">Quién manda en el mapa</span></div>
         <div style="padding:36px 40px; display:grid; grid-template-rows:auto repeat(5,1fr); align-items:center;">
-          <div style="display:flex; justify-content:space-between; font-size:22px; color:#B3B2AE; padding-bottom:10px;"><span>Clanes · estaciones de ${esc(d.totalEstaciones)}</span><span>03/07</span></div>
+          <div style="display:flex; justify-content:space-between; font-size:22px; color:#B3B2AE; padding-bottom:10px;"><span>Clanes · estaciones de ${esc(d.totalEstaciones)}</span><span>${NUM}</span></div>
           ${[...d.clanes.slice(0, 5), ...Array(Math.max(0, 5 - d.clanes.length)).fill(null)].map((c, i) => (c ? `<div style="display:grid; grid-template-columns:30px 1fr auto; gap:14px; align-items:center; height:100%; border-top:2px solid #2D2E31;">
               <span style="font-size:30px; font-weight:800; font-stretch:72%; color:#8B8A87;">${i + 1}</span>
               <span style="display:flex; flex-direction:column; gap:6px;"><span style="font-size:28px; font-weight:${i === 0 ? 800 : 600};">${esc(c.n)}</span><span style="display:block; height:8px; width:${(c.v / Math.max(1, d.clanes[0].v)) * 100}%; background:${c.c};"></span></span>
@@ -528,7 +538,7 @@ function laminasHorizontales(d) {
             </div>` : '<div style="border-top:2px solid #2D2E31; height:100%;"></div>')).join('')}
         </div>
       </div>`),
-    H(`<div style="width:1080px; height:566px; background:#111110; color:#F2F1EE; display:grid; grid-template-columns:repeat(7,1fr); gap:2px;">
+    conLigas(d) && H(`<div style="width:1080px; height:566px; background:#111110; color:#F2F1EE; display:grid; grid-template-columns:repeat(7,1fr); gap:2px;">
         ${NIVELES.map((k, i) => {
     const g = d.ganadores[k];
     return `<div style="background:${i === 6 ? '#13263D' : '#18191B'}; padding:34px 16px; display:flex; flex-direction:column; align-items:center; justify-content:space-between; text-align:center;">
@@ -539,7 +549,7 @@ function laminasHorizontales(d) {
   }).join('')}
       </div>`),
     H(`<div style="width:1080px; height:566px; background:#1B80E5; color:#fff; display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:auto 1fr;">
-        <div style="grid-column:1/-1; padding:30px 30px 0; display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:30px; font-weight:800; letter-spacing:-.02em;">Rutas más peleadas</span><span style="font-size:20px; font-weight:700;">${esc(mayus(d.mes))} · 05/07</span></div>
+        <div style="grid-column:1/-1; padding:30px 30px 0; display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:30px; font-weight:800; letter-spacing:-.02em;">Rutas más peleadas</span><span style="font-size:20px; font-weight:700;">${esc(mayus(d.mes))} · ${NUM}</span></div>
         ${d.rutasMes.slice(0, 4).map((r, i) => `<div style="padding:24px 30px 36px; display:flex; flex-direction:column; justify-content:space-between; border-left:${i ? '2px solid rgba(255,255,255,.35)' : 'none'};">
             <span style="font-size:40px; font-weight:800; font-stretch:66%; line-height:1; opacity:.6;">${i + 1}</span>
             <span style="font-size:34px; font-weight:800; letter-spacing:-.02em; line-height:1.05;">${esc(r.a)}<br/>→ ${esc(r.b)}</span>
@@ -552,16 +562,20 @@ function laminasHorizontales(d) {
         ${d.hitos.map((h) => `<div style="background:#fff; border-radius:24px; padding:26px; display:flex; flex-direction:column; justify-content:space-between;"><span style="font-size:19px; color:#55534D; line-height:1.25;">${esc(h.t)}</span><span style="display:flex; flex-direction:column; gap:2px;"><span style="font-size:70px; font-weight:800; font-stretch:62%; line-height:.82;">${esc(h.v)}</span><span style="font-size:20px; font-weight:700;">${esc(h.n)}</span></span></div>`).join('')}
       </div>`),
     H(`<div style="width:1080px; height:566px; background:#111110; color:#F2F1EE; display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:auto 1fr; gap:2px;">
-        <div style="grid-column:1/-1; padding:30px 30px 18px; display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:30px; font-weight:800; letter-spacing:-.02em;">Los rankings de ${esc(d.mes)}</span><span style="font-size:20px; color:#B3B2AE;">07/07 · bicifastness.es</span></div>
-        ${d.rankingsMes.map((x, i) => `<div style="background:${i === 0 ? '#1B80E5' : '#18191B'}; padding:26px 26px 30px; display:flex; flex-direction:column; justify-content:space-between;">
-            <span style="font-size:26px; font-weight:800;">${esc(x.titulo)}</span>
-            ${(x.podio.length ? x.podio : [{ n: '—', v: '' }]).map((f, j) => `<div style="display:grid; grid-template-columns:30px 1fr; gap:10px; align-items:baseline; border-top:2px solid ${i === 0 ? 'rgba(255,255,255,.35)' : '#2D2E31'}; padding-top:10px;">
-              <span style="font-size:${j ? 28 : 38}px; font-weight:800; font-stretch:68%; color:${i === 0 ? '#fff' : '#5AA8F2'};">${j + 1}</span>
-              <span style="display:flex; flex-direction:column; min-width:0;"><span style="font-size:${j ? 20 : 24}px; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(f.n)}</span><span style="font-size:17px; color:${i === 0 ? '#fff' : '#B3B2AE'};">${f.v ? `${esc(f.v)} ${esc(x.uni)}` : ''}</span></span>
-            </div>`).join('')}
-          </div>`).join('')}
+        <div style="grid-column:1/-1; padding:30px 36px 22px; display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:30px; font-weight:800; letter-spacing:-.02em;">Los rankings de ${esc(d.mes)}</span><span style="font-size:20px; color:#B3B2AE;">${NUM} · bicifastness.es</span></div>
+        ${d.rankingsMes.map((x) => {
+    const [g, ...resto] = x.podio;
+    return `<div style="background:#18191B; padding:30px 30px 32px; display:flex; flex-direction:column; justify-content:space-between;">
+            <span style="font-size:22px; font-weight:700; color:#5AA8F2;">${esc(x.titulo)}</span>
+            <div style="display:flex; flex-direction:column; gap:8px;"><span style="font-size:110px; font-weight:800; font-stretch:62%; line-height:.8;">${esc(g ? g.v : '—')}</span><span style="font-size:20px; color:#B3B2AE;">${esc(x.uni)}</span></div>
+            <div style="display:flex; flex-direction:column; gap:8px; border-top:2px solid #2D2E31; padding-top:16px;">
+              <span style="font-size:32px; font-weight:800; letter-spacing:-.03em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(g ? g.n : '—')}</span>
+              ${[0, 1].map((j) => (resto[j] ? `<span style="font-size:18px; height:24px; color:#B3B2AE; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><strong style="color:#F2F1EE;">${j + 2}.</strong> ${esc(resto[j].n)} · ${esc(resto[j].v)}</span>` : '<span style="height:24px;"></span>')).join('')}
+            </div>
+          </div>`;
+  }).join('')}
       </div>`),
-  ];
+  ]);
 }
 
 // --- Datos ------------------------------------------------------------------------------
@@ -576,6 +590,107 @@ async function leer(ruta) {
 }
 
 let crudo = null;
+
+/** 'actual' (el mes en juego) o 'anterior' (el que se acaba de cerrar). */
+let periodo = 'actual';
+
+/** 'YYYY-MM' del mes en juego y del anterior. */
+function mesesDelSelector() {
+  const [anio, mes] = diaMadrid().split('-').map(Number);
+  const actual = `${anio}-${String(mes).padStart(2, '0')}`;
+  const antAnio = mes === 1 ? anio - 1 : anio;
+  const antMes = mes === 1 ? 12 : mes - 1;
+  return { actual, anterior: `${antAnio}-${String(antMes).padStart(2, '0')}` };
+}
+
+/** El ultimo dia de un mes 'YYYY-MM'. */
+function ultimoDiaDe(mes) {
+  const [a, m] = mes.split('-').map(Number);
+  return `${mes}-${String(new Date(Date.UTC(a, m, 0)).getUTCDate()).padStart(2, '0')}`;
+}
+
+/** La racha mas larga de dias seguidos en una lista de 'YYYY-MM-DD'. */
+function rachaMasLarga(dias) {
+  const orden = [...new Set(dias)].sort();
+  let mejor = 0;
+  let actual = 0;
+  for (let i = 0; i < orden.length; i++) {
+    actual = i && sumarDias(orden[i - 1], 1) === orden[i] ? actual + 1 : 1;
+    mejor = Math.max(mejor, actual);
+  }
+  return mejor;
+}
+
+/**
+ * Lo de un mes YA CERRADO. Los puntos de temporada vuelven a cero el dia 1 y
+ * la liga empieza de cero, asi que no sirven los agregados de ahora: se
+ * rehace con los trayectos verificados de ese mes (puntos, km, rachas, rutas
+ * y el viaje con mas puntos) y con el ultimo cierre de liga del mes, que queda
+ * en cada perfil (`ultimoCambioDivision`). Sprint, clanes y mapa son los de
+ * ahora: no se guardan por mes.
+ */
+async function cargarMesCerrado(mes) {
+  const desde = `${mes}-01`;
+  const hasta = ultimoDiaDe(mes);
+  const snap = await getDocs(query(collection(db, 'tiempos_viaje'),
+    where('verificado', '==', true), where('fechaViaje', '>=', desde), where('fechaViaje', '<=', hasta)));
+  const viajes = snap.docs.map((x) => x.data());
+
+  const porPiloto = new Map();
+  const porRuta = new Map();
+  for (const v of viajes) {
+    const nombre = v.username || 'Piloto';
+    const p = porPiloto.get(nombre) || { nombre, puntos: 0, metros: 0, viajes: 0, dias: [] };
+    p.puntos += v.fueraDeCupo ? 0 : Number(v.puntos) || 0;
+    p.metros += Number(v.distanciaMetros) || 0;
+    p.viajes += 1;
+    p.dias.push(String(v.fechaViaje).slice(0, 10));
+    porPiloto.set(nombre, p);
+    if (v.ruta && Number.isFinite(v.tiempoSegundos)) {
+      const r = porRuta.get(v.ruta) || { ruta: v.ruta, n: 0, mejor: null };
+      r.n += 1;
+      if (!r.mejor || v.tiempoSegundos < r.mejor.marca) r.mejor = { marca: v.tiempoSegundos, nombre, fecha: v.fechaViaje };
+      porRuta.set(v.ruta, r);
+    }
+  }
+  // El clan de cada uno, del ranking de ahora (para el color).
+  const clanDe = new Map((crudo.rankings.general || []).map((f) => [f.nombre, f.clan]));
+  const tabla = (valor) => [...porPiloto.values()]
+    .map((p) => ({ nombre: p.nombre, clan: clanDe.get(p.nombre) || null, puntos: valor(p), viajes: p.viajes }))
+    .filter((f) => f.puntos > 0)
+    .sort((a, b) => b.puntos - a.puntos);
+
+  // Ganadores del ultimo cierre de liga del mes: el primero de cada division.
+  const ganadores = {};
+  try {
+    const cierres = await getDocs(query(collection(db, 'usuarios'),
+      where('ultimoCambioDivision.fecha', '>=', sumarDias(desde, 1)),
+      where('ultimoCambioDivision.fecha', '<=', sumarDias(hasta, 1))));
+    const cambios = cierres.docs.map((x) => ({ nombre: x.data().username, ...x.data().ultimoCambioDivision }));
+    const ultima = cambios.map((c) => c.fecha).sort().pop();
+    for (const c of cambios.filter((x) => x.fecha === ultima && x.puesto === 1)) {
+      if (!NIVELES.includes(c.desde)) continue;
+      if (!ganadores[c.desde] || (c.puntos || 0) > ganadores[c.desde].puntos) ganadores[c.desde] = { nombre: c.nombre || 'Piloto', puntos: c.puntos || 0 };
+    }
+  } catch (error) {
+    console.debug('Sin el cierre de liga del mes', error);
+  }
+
+  crudo.cerrado = {
+    mes,
+    rankings: {
+      general: tabla((p) => p.puntos),
+      sprint: crudo.rankings.sprint,
+      fondo: tabla((p) => Math.round(p.metros / 1000)),
+      constancia: tabla((p) => rachaMasLarga(p.dias)),
+    },
+    rutas: [...porRuta.values()].sort((a, b) => b.n - a.n).slice(0, 12)
+      .map((r) => ({ ruta: r.ruta, n: r.n, filas: [r.mejor] })),
+    viajes: [...viajes].filter((v) => !v.fueraDeCupo).sort((a, b) => (Number(b.puntos) || 0) - (Number(a.puntos) || 0)),
+    ganadores,
+    portada: { viajes: viajes.length, pilotos: porPiloto.size, rutas: porRuta.size, usuarios: crudo.portada?.usuarios || 0 },
+  };
+}
 
 async function cargarCrudo() {
   const modos = ['general', 'sprint', 'fondo', 'constancia'];
@@ -627,12 +742,16 @@ async function cargarCrudo() {
 /** Lo que pintan las piezas, con los pilotos ocultos ya tachados. */
 function datosDePiezas() {
   const hoy = diaMadrid();
-  const [anio, mesN] = hoy.split('-').map(Number);
+  // Con el mes anterior, lo del mes sale de lo que se rehizo de ese mes.
+  const cerrado = periodo === 'anterior' && crudo.cerrado ? crudo.cerrado : null;
+  const hoyMes = cerrado ? ultimoDiaDe(cerrado.mes) : hoy;
+  const [anio, mesN] = hoyMes.split('-').map(Number);
   const mes = MESES[mesN - 1];
   const ultimo = new Date(Date.UTC(anio, mesN, 0)).getUTCDate();
   const clanesInfo = crudo.mapa?.clanes || {};
   const colorClan = (id) => (/^#[0-9a-f]{6}$/i.test(clanesInfo[id]?.color || '') ? clanesInfo[id].color : '#B3AFA5');
-  const r = crudo.rankings;
+  const r = cerrado ? cerrado.rankings : crudo.rankings;
+  const rutasCrudas = cerrado ? cerrado.rutas : crudo.rutas;
   const n = (f) => piloto(f?.nombre || '—');
 
   const campeones = [
@@ -648,14 +767,14 @@ function datosDePiezas() {
 
   // El podio de cada ranking de la web, para la lamina de los rankings.
   const rankingsMes = [
-    { m: 'general', titulo: 'General', uni: 'pts', v: (f) => miles(f.puntos) },
-    { m: 'sprint', titulo: 'Sprint', uni: 'pts', v: (f) => miles(f.puntos) },
-    { m: 'fondo', titulo: 'Fondo', uni: 'km', v: (f) => miles(f.puntos) },
-    { m: 'constancia', titulo: 'Constancia', uni: 'días', v: (f) => String(f.puntos) },
+    { m: 'general', titulo: 'General', uni: 'puntos', v: (f) => miles(f.puntos) },
+    { m: 'sprint', titulo: 'Sprint', uni: 'puntos de sprint', v: (f) => miles(f.puntos) },
+    { m: 'fondo', titulo: 'Fondo', uni: 'kilómetros', v: (f) => miles(f.puntos) },
+    { m: 'constancia', titulo: 'Constancia', uni: 'días seguidos', v: (f) => String(f.puntos) },
   ].map((x) => ({ titulo: x.titulo, uni: x.uni, podio: (r[x.m] || []).slice(0, 3).map((f) => ({ n: n(f), v: x.v(f) })) }));
 
-  const mesTexto = hoy.slice(0, 7);
-  const v = crudo.viajes.find((x) => String(x.fechaViaje || '').startsWith(mesTexto)) || null;
+  const mesTexto = hoyMes.slice(0, 7);
+  const v = (cerrado ? cerrado.viajes : crudo.viajes).find((x) => String(x.fechaViaje || '').startsWith(mesTexto)) || null;
   const viaje = v ? { ...v, x2: v.ruta === crudo.general?.rutaDestacada } : null;
 
   const lunes = lunesDeLaSemana();
@@ -663,11 +782,11 @@ function datosDePiezas() {
   const fc = (f) => `${Number(f.slice(8))} ${MESES_CORTOS[Number(f.slice(5, 7)) - 1]}`;
   const numSemana = Math.ceil(((Date.parse(`${lunes}T12:00:00Z`) - Date.UTC(anio, 0, 1)) / 864e5 + new Date(Date.UTC(anio, 0, 1)).getUTCDay() + 1) / 7);
 
-  const rutas = crudo.rutas.map((x) => {
+  const rutas = rutasCrudas.map((x) => {
     const [o, d] = tramoDe(x.ruta);
     const rec = x.filas[0];
     const nuevo = rec.fecha && rec.fecha >= lunes;
-    const semanas = rec.fecha ? Math.max(1, Math.round((Date.parse(`${hoy}T12:00:00Z`) - Date.parse(`${rec.fecha}T12:00:00Z`)) / (7 * 864e5))) : null;
+    const semanas = rec.fecha ? Math.max(1, Math.round((Date.parse(`${hoyMes}T12:00:00Z`) - Date.parse(`${rec.fecha}T12:00:00Z`)) / (7 * 864e5))) : null;
     return {
       a: corto(nombreDe(o)), b: corto(nombreDe(d)), t: formatearTiempo(rec.marca), n: piloto(rec.nombre), nuevo,
       d: nuevo ? 'récord de esta semana' : semanas ? `aguanta ${semanas} ${semanas === 1 ? 'semana' : 'semanas'}` : 'récord',
@@ -676,7 +795,10 @@ function datosDePiezas() {
   });
 
   const ganadores = {};
-  for (const k of NIVELES) {
+  if (cerrado) {
+    for (const [k, g] of Object.entries(cerrado.ganadores)) ganadores[k] = { n: piloto(g.nombre), v: miles(g.puntos) };
+  }
+  for (const k of cerrado ? [] : NIVELES) {
     const nivel = crudo.ligas?.niveles?.find((x) => x.nivel === k);
     const p = nivel?.grupos?.[0]?.podio?.[0];
     if (p) ganadores[k] = { n: piloto(p.nombre), v: miles(p.puntos) };
@@ -702,7 +824,7 @@ function datosDePiezas() {
 
   // Momentos (los que existen de verdad en la web).
   const rec = {};
-  for (const x of crudo.rutas) rec[x.filas[0].nombre] = (rec[x.filas[0].nombre] || 0) + 1;
+  for (const x of rutasCrudas) rec[x.filas[0].nombre] = (rec[x.filas[0].nombre] || 0) + 1;
   const masRecords = Object.entries(rec).sort((a, b) => b[1] - a[1])[0];
   const masViajes = [...r.general].sort((a, b) => (b.viajes || 0) - (a.viajes || 0))[0];
   const hitos = [
@@ -713,11 +835,12 @@ function datosDePiezas() {
   ];
 
   const km = r.fondo.reduce((t, f) => t + (Number(f.puntos) || 0), 0);
+  const portada = cerrado ? cerrado.portada : crudo.portada;
   const cifras = [
-    { v: miles(crudo.portada?.viajes || 0), t: 'trayectos verificados' },
-    { v: miles(crudo.portada?.pilotos || 0), t: `pilotos compitiendo · ${miles(crudo.portada?.usuarios || 0)} cuentas` },
+    { v: miles(portada?.viajes || 0), t: 'trayectos verificados' },
+    { v: miles(portada?.pilotos || 0), t: `pilotos compitiendo · ${miles(portada?.usuarios || 0)} cuentas` },
     { v: miles(Object.keys(est).length), t: `de ${totalEstaciones} estaciones con dueño o en disputa` },
-    { v: miles(crudo.portada?.rutas || 0), t: 'rutas distintas con tiempo' },
+    { v: miles(portada?.rutas || 0), t: 'rutas distintas con tiempo' },
   ];
 
   let rutaSemana = null;
@@ -740,12 +863,12 @@ function datosDePiezas() {
 
   return {
     mes, anio, mesSiguiente: MESES[mesN % 12],
-    cerrada: false,
+    cerrada: Boolean(cerrado),
     cierre: `${mayus(MESES[mesN % 12])} empieza el día 1`,
     periodoTexto: `1 – ${ultimo} ${MESES_CORTOS[mesN - 1]} ${anio}`,
     semana: `Semana ${numSemana} · ${fc(lunes)} – ${fc(domingo)}`,
     campeones, top, viaje, rutas, rutasMes: rutas, ganadores, hitos, km, cifras, rankingsMes,
-    pilotos: crudo.portada?.pilotos || 0,
+    pilotos: portada?.pilotos || 0,
     clanes, clanMov, coloresMapa, totalEstaciones, numClanes: Object.keys(clanesInfo).length, dominadas, disputadas,
     libres: Math.max(0, totalEstaciones - dominadas),
     rutaSemana,
@@ -755,13 +878,17 @@ function datosDePiezas() {
 
 /** Los nombres que salen en alguna pieza, para poder ocultarlos. */
 function pilotosQueSalen() {
-  const r = crudo.rankings;
+  const cerrado = periodo === 'anterior' ? crudo.cerrado : null;
+  const r = cerrado ? cerrado.rankings : crudo.rankings;
   const nombres = new Set();
-  for (const m of ['sprint', 'fondo', 'constancia']) if (r[m][0]) nombres.add(r[m][0].nombre);
+  // Los podios de los cuatro rankings (la lamina de los rankings saca tres).
+  for (const m of ['sprint', 'fondo', 'constancia']) r[m].slice(0, 3).forEach((f) => nombres.add(f.nombre));
   r.general.slice(0, 10).forEach((f) => nombres.add(f.nombre));
-  crudo.rutas.forEach((x) => nombres.add(x.filas[0].nombre));
-  crudo.ligas?.niveles?.forEach((n) => { const p = n.grupos?.[0]?.podio?.[0]; if (p) nombres.add(p.nombre); });
-  if (crudo.viajes[0]?.username) nombres.add(crudo.viajes[0].username);
+  (cerrado ? cerrado.rutas : crudo.rutas).forEach((x) => nombres.add(x.filas[0].nombre));
+  if (cerrado) Object.values(cerrado.ganadores).forEach((g) => nombres.add(g.nombre));
+  else crudo.ligas?.niveles?.forEach((n) => { const p = n.grupos?.[0]?.podio?.[0]; if (p) nombres.add(p.nombre); });
+  const viaje = cerrado ? cerrado.viajes[0] : crudo.viajes[0];
+  if (viaje?.username) nombres.add(viaje.username);
   return [...nombres].filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 
@@ -769,6 +896,40 @@ function pilotosQueSalen() {
 
 let piezaActiva = 'campeones';
 let laminas = [];
+
+/** El mes en juego o el anterior (ya cerrado), para los resúmenes. */
+function pintarPeriodo() {
+  const meses = mesesDelSelector();
+  const nombre = (m) => `${mayus(MESES[Number(m.slice(5, 7)) - 1])} ${m.slice(0, 4)}`;
+  const opcion = (clave, texto) => el('button', {
+    clase: 'redes-pieza', attrs: { type: 'button', 'aria-pressed': String(periodo === clave) },
+    on: {
+      click: async () => {
+        if (periodo === clave) return;
+        periodo = clave;
+        pintarPeriodo();
+        if (clave === 'anterior' && crudo.cerrado?.mes !== meses.anterior) {
+          estado(id('mensaje'), `Rehaciendo ${nombre(meses.anterior).toLowerCase()} con sus trayectos…`, '');
+          try {
+            await cargarMesCerrado(meses.anterior);
+            estado(id('mensaje'), '', '');
+          } catch (error) {
+            periodo = 'actual';
+            pintarPeriodo();
+            estado(id('mensaje'), 'No se ha podido cargar el mes anterior.', 'error');
+            console.debug(error);
+          }
+        }
+        pintarControles();
+        pintar();
+      },
+    },
+  }, [el('span', { texto: texto })]);
+  reemplazar(id('periodo'), [
+    opcion('actual', `${nombre(meses.actual)} · en juego`),
+    opcion('anterior', `${nombre(meses.anterior)} · cerrada`),
+  ]);
+}
 
 function pintarControles() {
   reemplazar(id('piezas'), Object.entries(PIEZAS).map(([clave, p]) => el('button', {
@@ -980,8 +1141,7 @@ window.addEventListener('resize', () => { if (crudo) pintar(); });
 
 exigirAdmin('redes').then(async () => {
   await Promise.all([document.fonts.load('800 100px Archivo'), cargarCrudo(), prepararRecursos()]);
-  const [anio, mes] = diaMadrid().split('-').map(Number);
-  reemplazar(id('periodo'), [el('span', { texto: `${mayus(MESES[mes - 1])} ${anio} · temporada en juego` })]);
+  pintarPeriodo();
   pintarControles();
   pintar();
 }).catch((error) => {

@@ -478,11 +478,12 @@ async function cargar() {
     const geojson = await respuesta.json();
     estaciones = geojson.features || [];
     aplicarDatos(ultimaTabla('mapa'), ultimaTabla('ranking-clanes'));
+    if (porClan.size) pintarClanes();
 
     function aplicarDatos(agregado, ranking) {
       rankingClanes = ranking?.filas || [];
       porClan = new Map(Object.entries(agregado?.clanes || {}));
-      porEstacion = new Map(Object.entries(agregado?.estaciones || {}).map(([n, e]) => [n, {
+      porEstacion = new Map(Object.entries(agregado?.estaciones || {}).map(([n, e]) => [String(n).replace(/^0+(?=\d)/, ''), {
         clanDominante: e.clan || null,
         lider: e.lider || null,
         cuota: e.cuota || {},

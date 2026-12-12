@@ -357,9 +357,11 @@ test('el workflow del worker no puede solaparse consigo mismo', () => {
   const flujo = leer('.github/workflows/verificar-viajes.yml');
   assert.match(flujo, /concurrency:/, 'dos workers a la vez procesarian los mismos viajes');
   assert.match(flujo, /FIREBASE_SERVICE_ACCOUNT: \$\{\{ secrets\./);
-  // Ya no hay claves de IA: la captura se lee con OCR local. El unico secreto
-  // del worker es la cuenta de servicio.
-  assert.ok(!/GEMINI|OPENAI|ANTHROPIC/i.test(flujo), 'el worker no debe depender de ninguna IA');
+  // La IA es solo un lector de ultimo recurso (src/lector-ia.js): sus claves
+  // son opcionales y sin ellas todo funciona igual. Ninguna otra.
+  assert.ok(!/OPENAI|ANTHROPIC/i.test(flujo), 'el worker no debe depender de otra IA');
+  const lector = leer('backend/src/lector-ia.js');
+  assert.match(lector, /Nunca rechaza nada/, 'la IA solo puede leer, no decidir rechazos');
 });
 
 // --- Legal ----------------------------------------------------------------------
@@ -493,6 +495,10 @@ test('el sistema de diseno no admite sombras', () => {
   // Y lo que flota sobre el mapa (05, 8k): controles, hoja y panel.
   const DEL_DISEÑO = ['box-shadow: 0 2px 12px rgba(0, 0, 0, .08);', 'box-shadow: -12px 0 40px rgba(0, 0, 0, .10);',
     'box-shadow: 0 2px 10px rgba(0, 0, 0, .08);', 'box-shadow: 0 -8px 32px rgba(0, 0, 0, .12);', 'box-shadow: 0 8px 32px rgba(0, 0, 0, .12);',
+    // 17 Compartir: la imagen de la vista previa, y el aro de cada fondo (el
+    // elegido, doble: separacion y color).
+    'box-shadow: 0 14px 30px -14px rgba(0,0,0,.35);', 'box-shadow: inset 0 0 0 1px var(--linea);',
+    'box-shadow: 0 0 0 3px var(--papel-2), 0 0 0 5px var(--azul);',
     // 8l: la tarjeta de invitar, flotando junto al panel del mapa.
     'box-shadow: 0 8px 32px rgba(0, 0, 0, .14);',
     // 8b: las dos capturas de la capa de soltar.
@@ -678,7 +684,7 @@ test('lo que mandan hacer los documentos se puede hacer', () => {
   // y `--proyecto` se lee con un parser generico. Lo que se quiere cazar es una
   // bandera que el script no conoce DE NINGUNA forma.
   const guias = ['docs/MANTENIMIENTO.md', 'docs/LANZAMIENTO.md', 'docs/MIGRACION.md',
-    'docs/ENSAYO.md', 'docs/DISTANCIAS.md', 'docs/COSTE.md', 'docs/ROADMAP.md', 'README.md'];
+    'docs/ENSAYO.md', 'docs/DISTANCIAS.md', 'docs/COSTE.md', 'docs/ROADMAP.md', 'docs/OPERACION.md', 'README.md'];
 
   const rotos = [];
 
@@ -776,6 +782,14 @@ test('el despliegue no publica el backend ni los scripts', () => {
     assert.ok(!fs.existsSync(path.join(sitio, fuera)), `${fuera} acabaria publicado en la web`);
   }
 
+  // El navegador rechaza la hoja de Leaflet si el empaquetado cambia un byte.
+  const territorio = fs.readFileSync(path.join(sitio, 'territorio/index.html'), 'utf8');
+  for (const ext of ['css', 'js']) {
+    const archivo = fs.readFileSync(path.join(sitio, 'assets/vendor/leaflet/leaflet.' + ext));
+    const hash = require('node:crypto').createHash('sha256').update(archivo).digest('base64');
+    assert.ok(territorio.includes('integrity="sha256-' + hash + '"'), 'Firma de Leaflet incorrecta para ' + ext);
+  }
+
   // Y lo que la web necesita, si. El mapa hace fetch('/data/emt.geojson').
   for (const dentro of ['index.html', '404.html', 'sw.js', 'manifest.webmanifest',
     'data/emt.geojson', 'assets/data/version.js', 'subir/index.html', 'bici/index.html', 'cuenta/index.html']) {
@@ -812,6 +826,41 @@ test('lo publicado precarga sus modulos y los lleva con version', () => {
 
   // Y el service worker cambia de cache con cada version.
   assert.match(fs.readFileSync(path.join(sitio, 'sw.js'), 'utf8'), /const CACHE = 'bicifastness-v\d+-[^']+';/);
+  fs.rmSync(sitio, { recursive: true, force: true });
+});
+
+test('cada modulo publicado tiene UNA sola URL en todo el sitio', () => {
+  // Con dos versiones del mismo fichero el navegador lo ejecuta dos veces:
+  // dos Firebase y dos caches de Firestore peleando por IndexedDB, y la web se
+  // queda cargando minutos. Paso con los imports relativos (./firebase.js), que
+  // se quedaban con la version del commit mientras el resto llevaba la huella.
+  const sitio = montarSitio(true);
+  const versiones = new Map();
+  const apuntar = (ruta, v, donde) => {
+    if (!versiones.has(ruta)) versiones.set(ruta, new Map());
+    versiones.get(ruta).set(v, donde);
+  };
+  (function recorrer(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const completo = path.join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== 'vendor') recorrer(completo); continue; }
+      const rel = `/${path.relative(sitio, completo).split(path.sep).join('/')}`;
+      const texto = fs.readFileSync(completo, 'utf8');
+      if (e.name.endsWith('.js')) {
+        for (const m of texto.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"]((?:\.{1,2}\/|\/assets\/)[^'"?]+\.js)\?v=([^'"]+)['"]/g)) {
+          const abs = m[1].startsWith('/') ? m[1] : path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1]));
+          apuntar(abs, m[2], rel);
+        }
+      }
+      if (e.name.endsWith('.html')) {
+        for (const m of texto.matchAll(/(?:src|href)="(\/assets\/[^"?]+\.(?:js|css))\?v=([^"]+)"/g)) apuntar(m[1], m[2], rel);
+      }
+    }
+  })(sitio);
+  const dobles = [...versiones].filter(([, vs]) => vs.size > 1)
+    .map(([ruta, vs]) => `${ruta}: ${[...vs].map(([v, d]) => `${v} (${d})`).join(', ')}`);
+  assert.deepStrictEqual(dobles, []);
+  assert.ok(versiones.get('/assets/js/firebase.js'), 'firebase.js deberia salir versionado');
   fs.rmSync(sitio, { recursive: true, force: true });
 });
 
@@ -1022,11 +1071,19 @@ test('el borrado de cuenta no se deja ninguna coleccion con uid dentro', () => {
   const SIN_UID = new Set([
     // Datos agregados o de configuracion: no llevan a nadie.
     'agregados', 'config', 'estaciones_stats', 'metricas', 'cuota', 'secrets',
+    // Recortes de un numero de estacion o una hora para entrenar el lector de
+    // cifras: sin uid ni nombre, y se borran solos a los 12 meses.
+    'dataset_cifras',
     // La lista blanca de la web en obras: correos que pone y quita la
     // administracion desde /admin/acceso/, sin uid. Se gestiona alli.
     'acceso_lista',
     // Por donde va el worker leyendo los pagos de Stripe: ids de sesion.
     'tienda_interno',
+    // El banco de casos revisados a mano: sin uid a proposito (la captura, lo
+    // declarado y las dos decisiones). Se gestiona desde /admin/.
+    'banco_revision', 'banco_capturas',
+    // Enlaces de recompensa gastados: la huella del codigo y nada mas.
+    'codigos_gastados',
     // La analitica es anonima a proposito: `conSesion` es un booleano, no un
     // uid. Si algun dia guardara uno, hay que sacarlo de esta lista.
     'sesiones_web', 'errores_cliente',
@@ -2326,7 +2383,7 @@ test('los tres papeles del clan pueden cosas distintas', () => {
 
 test('el lider no puede irse dejando el clan sin nadie al mando', () => {
   const clanes = bloque('clanes');
-  const salida = clanes.match(/allow update: if autenticado\(\)\s*&& cambia\(\)\.hasOnly\(\['miembros', 'numMiembros', 'oficiales'\]\)[\s\S]*?;/)[0];
+  const salida = clanes.match(/allow update: if autenticado\(\)\s*&& cambia\(\)\.hasOnly\(\['miembros', 'numMiembros', 'oficiales', 'plantillaPendiente'\]\)[\s\S]*?;/)[0];
 
   assert.match(salida, /previo\(\)\.lider != request\.auth\.uid/);
   // Y al irse solo se saca a si mismo.

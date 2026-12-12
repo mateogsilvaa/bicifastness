@@ -33,12 +33,20 @@ function abrir() {
 export async function guardarPendiente(ficheros) {
   const lista = [...ficheros].filter((f) => f && /^image\//.test(f.type || 'image/'));
   if (!lista.length) return false;
+  // Las fotos de proveedores móviles pueden tener una URL temporal que se
+  // revoca al navegar. Persistir los bytes mientras aún se pueden leer.
+  const copias = [];
+  for (const foto of lista) {
+    copias.push(new File([await foto.arrayBuffer()], foto.name || 'captura', {
+      type: foto.type, lastModified: foto.lastModified || Date.now(),
+    }));
+  }
   const bd = await abrir();
   await new Promise((resolver, rechazar) => {
     const tx = bd.transaction(ALMACEN, 'readwrite');
-    tx.objectStore(ALMACEN).put(lista, CLAVE);
+    tx.objectStore(ALMACEN).put(copias, CLAVE);
     tx.oncomplete = resolver;
-    tx.onerror = () => rechazar(tx.error);
+    tx.onerror = tx.onabort = () => rechazar(tx.error);
   });
   bd.close();
   return true;

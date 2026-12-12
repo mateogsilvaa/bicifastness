@@ -11,6 +11,7 @@
     "worker:simular": "node worker.js --simular"
   },
   "dependencies": {
+    "@gutenye/ocr-node": "^1.4.9",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "firebase-admin": "^12.7.0",
     "nodemailer": "^10.0.12",

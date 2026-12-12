@@ -19,6 +19,10 @@ const LIMITES = {
   VIAJES_SIN_PUNTOS_POR_DIA: 3,
   // Antiguedad maxima de un viaje que se puede reclamar.
   DIAS_MAX_ANTIGUEDAD: 30,
+  // El reinicio (scripts/borrar-viajes-y-clanes.js): la competicion empieza
+  // de cero este dia y nada anterior entra. Igual en firestore.rules y en
+  // assets/js/precheck.js; un test los ata.
+  PRIMER_DIA_VIAJES: '2026-11-01',
   // Tamano maximo de la captura ya comprimida por el cliente.
   MAX_BYTES_IMAGEN: 3 * 1024 * 1024,
   MIMES_IMAGEN: ['image/jpeg', 'image/png', 'image/webp'],
@@ -34,6 +38,8 @@ const FISICA = {
   // 168/2013). Por encima de esto en media, sobre distancia de calle estimada,
   // el trayecto es imposible: se rechaza solo.
   VELOCIDAD_IMPOSIBLE_KMH: 25,
+  // Con captura impecable, solo lo que ni en linea recta cabe (y solo revision).
+  VELOCIDAD_IMPOSIBLE_IMPECABLE_KMH: 32,
   // Franja de sospecha: posible pero muy improbable sostenido en ciudad.
   VELOCIDAD_SOSPECHOSA_KMH: 21,
   // Por debajo de esto es mas lento que andar: no es trampa, pero se revisa.
@@ -185,7 +191,7 @@ const RACHA = {
  * hash del documento, que es lo que exige el RGPD para poder demostrarlo.
  */
 const LEGAL = {
-  VERSION_TERMINOS: '1.4.0',
+  VERSION_TERMINOS: '1.5.0',
   VERSION_PRIVACIDAD: '1.4.0',
 };
 

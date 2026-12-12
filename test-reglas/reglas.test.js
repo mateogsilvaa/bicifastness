@@ -124,7 +124,7 @@ function viaje(uid, extra = {}) {
     ruta: '001-002',
     tiempoSegundos: 600,
     tiempoFormateado: '10m 00s',
-    fechaViaje: hoyISO(),
+    fechaViaje: hoyISO() < '2026-11-01' ? '2026-11-01' : hoyISO(),
     estado: 'pendiente',
     verificado: false,
     capturaId: `${uid}_${diaUTC()}_c1`,
@@ -502,6 +502,22 @@ test('la vitrina solo lleva banners y lemas libres o ganados', async () => {
   await assertSucceeds(setDoc(ref, vitrina('noche', null)));
 });
 
+test('la vitrina lleva redes (solo nombres de usuario) y la fecha de alta propia', async () => {
+  const alta = Timestamp.fromMillis(Date.UTC(2026, 2, 1));
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'usuarios', UID), { uid: UID, username: 'Laura', usernameLower: 'laura', creado: alta });
+  });
+  const ref = doc(como(UID), 'vitrinas', 'laura');
+  const base = { uid: UID, banner: null, lema: null, actualizado: serverTimestamp() };
+  await assertSucceeds(setDoc(ref, { ...base, redes: { instagram: 'laura.bici', strava: '12345' }, desde: alta }));
+  await assertSucceeds(setDoc(ref, { ...base, redes: {} }));
+  // Ni URLs, ni redes que no conocemos, ni una antiguedad inventada.
+  await assertFails(setDoc(ref, { ...base, redes: { instagram: 'https://malo.example' } }));
+  await assertFails(setDoc(ref, { ...base, redes: { web: 'laura' } }));
+  await assertFails(setDoc(ref, { ...base, redes: { strava: 'laura' } }));
+  await assertFails(setDoc(ref, { ...base, desde: Timestamp.fromMillis(Date.UTC(2020, 0, 1)) }));
+});
+
 test('un banner atado a un logro se puede llevar en cuanto se tiene el logro', async () => {
   await entorno.withSecurityRulesDisabled(async (ctx) => {
     await setDoc(doc(ctx.firestore(), 'usuarios', UID), {
@@ -538,6 +554,20 @@ test('los enlaces de evento: solo la administracion los ve y los crea', async ()
   await assertFails(updateDoc(doc(como(UID), 'recompensas_codigos', codigo), { usadoPor: UID }));
   await assertFails(deleteDoc(doc(como(UID), 'recompensas_codigos', codigo)));
   await assertFails(setDoc(doc(como(UID), 'recompensas_codigos', 'cdefghjkmnpqrstuvwxy'), { recompensa: 'ecos', por: UID, creado: serverTimestamp() }));
+});
+
+test('las pegatinas NFC: la administracion apunta donde esta y cuando se grabo, nada mas', async () => {
+  const codigo = 'defghjkmnpqrstuvwxyz';
+  const admin = como('jefa', { admin: true });
+  const ref = doc(admin, 'recompensas_codigos', codigo);
+  await assertSucceeds(setDoc(ref, { recompensa: 'ecos', nfc: true, etiqueta: 'Bici 3021 · Sol', por: 'jefa', creado: serverTimestamp() }));
+  await assertFails(setDoc(doc(admin, 'recompensas_codigos', 'efghjkmnpqrstuvwxyza'), { recompensa: 'ecos', etiqueta: 'x'.repeat(61), por: 'jefa', creado: serverTimestamp() }));
+  await assertSucceeds(updateDoc(ref, { etiqueta: 'Bici 3021 · Callao', escrito: serverTimestamp() }));
+  // Ni darlo por canjeado, ni cambiar el premio, ni una fecha inventada.
+  await assertFails(updateDoc(ref, { usadoPor: UID }));
+  await assertFails(updateDoc(ref, { recompensa: 'metro' }));
+  await assertFails(updateDoc(ref, { escrito: new Date(2020, 0, 1) }));
+  await assertFails(updateDoc(doc(como(UID), 'recompensas_codigos', codigo), { etiqueta: 'mia' }));
 });
 
 test('un piloto pide un canje, uno cada vez, y no se da el premio', async () => {
@@ -625,7 +655,9 @@ test('la entrada del clan: libre se entra solo, con permiso se pide, con invitac
   await assertFails(updateDoc(libre, { miembros: [UID, OTRO, TERCERO], numMiembros: 3 }));
   await assertFails(updateDoc(libre, { miembros: [UID, OTRO], numMiembros: 2, lider: OTRO }));
   await assertFails(updateDoc(libre, { miembros: [UID, OTRO], numMiembros: 7 }));
-  await assertSucceeds(updateDoc(libre, { miembros: [UID, OTRO], numMiembros: 2, solicitudes: [] }));
+  // El aviso al worker (`plantillaPendiente`) solo se puede encender.
+  await assertFails(updateDoc(libre, { miembros: [UID, OTRO], numMiembros: 2, plantillaPendiente: false }));
+  await assertSucceeds(updateDoc(libre, { miembros: [UID, OTRO], numMiembros: 2, solicitudes: [], plantillaPendiente: true }));
   await assertSucceeds(updateDoc(doc(como(OTRO), 'usuarios', OTRO), { clanId: 'libre' }));
   // Quien ya tiene clan no se apunta a otro.
   await assertFails(updateDoc(doc(como(TERCERO), 'clanes', 'libre'), { miembros: [UID, OTRO, TERCERO], numMiembros: 3 }));
@@ -743,8 +775,9 @@ test('un trayecto no se sube con el nombre de otro piloto', async () => {
 
 // --- Tienda ---------------------------------------------------------------------
 
+const ENVIO = { nombre: 'Laura Pérez', direccion: 'Calle Mayor 1', ciudad: 'Madrid', cp: '28013', pais: 'ES' };
 const pedido = (uid, extra = {}) => ({
-  uid, producto: 'camiseta', variante: 'M', viajeId: 'v1', estado: 'borrador', creado: serverTimestamp(), ...extra,
+  uid, producto: 'camiseta', variante: 'M', viajeId: 'v1', envio: ENVIO, estado: 'borrador', creado: serverTimestamp(), ...extra,
 });
 
 test('un pedido de la tienda nace borrador, propio y con su id del dia', async () => {
@@ -758,12 +791,33 @@ test('un pedido de la tienda nace borrador, propio y con su id del dia', async (
   await assertFails(setDoc(doc(db, 'pedidos_tienda', `${UID}_${dia - 1}_0`), pedido(UID)));
   await assertFails(updateDoc(doc(db, 'pedidos_tienda', `${UID}_${dia}_0`), { estado: 'pagado' }));
   await assertFails(getDoc(doc(como(OTRO), 'pedidos_tienda', `${UID}_${dia}_0`)));
+  // Lo fisico, con direccion completa; las gemas, sin ella.
+  await assertFails(setDoc(doc(db, 'pedidos_tienda', `${UID}_${dia}_1`), pedido(UID, { envio: { nombre: 'Laura' } })));
+  await assertFails(setDoc(doc(db, 'pedidos_tienda', `${UID}_${dia}_1`), pedido(UID, { envio: { ...ENVIO, pais: 'España' } })));
+  await assertSucceeds(setDoc(doc(db, 'pedidos_tienda', `${UID}_${dia}_1`), { uid: UID, producto: 'gemas', variante: 'p100', estado: 'borrador', creado: serverTimestamp() }));
+  // La administracion solo marca como enviado lo que ya esta pagado.
+  const admin = como('jefa', { admin: true });
+  await assertFails(updateDoc(doc(admin, 'pedidos_tienda', `${UID}_${dia}_0`), { estado: 'enviado' }));
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await updateDoc(doc(ctx.firestore(), 'pedidos_tienda', `${UID}_${dia}_0`), { estado: 'preparar' });
+  });
+  await assertSucceeds(updateDoc(doc(admin, 'pedidos_tienda', `${UID}_${dia}_0`), { estado: 'enviado', enviadoEn: serverTimestamp() }));
+});
+
+test('las gemas se piden y las decide el worker', async () => {
+  const ref = doc(como(UID), 'canjes_gemas', UID);
+  await assertSucceeds(setDoc(ref, { recompensa: 'neon', estado: 'pendiente', creado: serverTimestamp() }));
+  await assertFails(setDoc(ref, { recompensa: 'noche', estado: 'pendiente', creado: serverTimestamp() }), 'una a la vez');
+  await assertFails(setDoc(doc(como(UID), 'canjes_gemas', OTRO), { recompensa: 'neon', estado: 'pendiente', creado: serverTimestamp() }));
+  await assertFails(setDoc(doc(como(OTRO), 'canjes_gemas', OTRO), { recompensa: 'neon', estado: 'ok', creado: serverTimestamp() }));
+  await assertFails(updateDoc(doc(como(UID), 'usuarios', UID), { gemas: 9999 }));
 });
 
 test('la tienda la ve cualquiera y solo la cambia la administracion', async () => {
   const config = (por) => ({
     visible: true,
-    productos: { camiseta: { activo: true, precio: 24.9, enlacePago: 'https://buy.stripe.com/test_abc', variantes: { M: 4012 } } },
+    productos: { camiseta: { activo: true, precio: 24.9, enlacePago: 'https://buy.polar.sh/polar_cl_abc123', polarProducto: 'prod_1', variantes: { M: 4012 } } },
+    gemas: { packs: { p100: { activo: true, gemas: 100, precio: 2, enlacePago: 'https://buy.polar.sh/polar_cl_g', polarProducto: 'prod_g' } }, precios: { neon: 80 } },
     por, actualizado: serverTimestamp(),
   });
   await assertSucceeds(setDoc(doc(como('jefa', { admin: true }), 'config', 'tienda'), config('jefa')));
@@ -772,5 +826,206 @@ test('la tienda la ve cualquiera y solo la cambia la administracion', async () =
   const trampa = config('jefa');
   trampa.productos.camiseta.enlacePago = 'https://evil.example/pagar';
   await assertFails(setDoc(doc(como('jefa', { admin: true }), 'config', 'tienda'), trampa));
-  await assertFails(getDoc(doc(como(UID), 'tienda_interno', 'stripe')));
+  await assertFails(getDoc(doc(como(UID), 'tienda_interno', 'polar')));
+});
+
+// --- Endurecimiento (consola del navegador) ---------------------------------------
+
+test('el perfil no nace con un avatar que apunte fuera ni con mas de tres rutas ancladas', async () => {
+  const db = como(UID);
+  const conAvatar = (avatarUrl) => {
+    const lote = writeBatch(db);
+    lote.set(doc(db, 'usuarios', UID), { ...perfilNuevo(UID), avatarUrl });
+    lote.set(doc(db, 'nombres_usuario', 'piloto uno'), { uid: UID, creado: serverTimestamp() });
+    return lote.commit();
+  };
+  await assertFails(conAvatar('https://rastreo.example/pixel.png'));
+  await assertFails(conAvatar(`data:image/svg+xml,${'x'.repeat(3000)}`));
+  const lote = writeBatch(db);
+  lote.set(doc(db, 'usuarios', UID), { ...perfilNuevo(UID), favoritas: ['001-002', '003-004', '005-006', '007-008'] });
+  lote.set(doc(db, 'nombres_usuario', 'piloto uno'), { uid: UID, creado: serverTimestamp() });
+  await assertFails(lote.commit());
+  await assertSucceeds(conAvatar('data:image/svg+xml,%3Csvg%3E'));
+});
+
+test('las preferencias de avisos son pocas claves', async () => {
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'usuarios', UID), { uid: UID, username: 'Laura', usernameLower: 'laura' });
+  });
+  const ref = doc(como(UID), 'usuarios', UID);
+  const muchas = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`t${i}`, true]));
+  await assertFails(updateDoc(ref, { push: { avisos: muchas } }));
+  await assertSucceeds(updateDoc(ref, { push: { avisos: { racha: true }, suscripciones: [] } }));
+});
+
+async function clanDe(lider, extra = {}) {
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'clanes', 'c1'), {
+      nombre: 'Clan Uno', color: '#FF5A1F', lider, miembros: [lider], oficiales: [], solicitudes: [],
+      numMiembros: 1, ...extra,
+    });
+  });
+  return doc(como(lider), 'clanes', 'c1');
+}
+
+test('el lider no se repite en la plantilla para multiplicar la nota del clan', async () => {
+  const ref = await clanDe(UID, { solicitudes: ['quiere'] });
+  await assertFails(updateDoc(ref, { miembros: [UID, UID, UID], numMiembros: 3 }));
+  await assertFails(updateDoc(ref, { miembros: [UID, 'quiere', 'quiere'], solicitudes: [], numMiembros: 3 }));
+  await assertSucceeds(updateDoc(ref, { miembros: [UID, 'quiere'], solicitudes: [], numMiembros: 2 }));
+});
+
+test('el lider ni un oficial apuntan a nadie en las solicitudes', async () => {
+  const ref = await clanDe(UID, { miembros: [UID, OTRO], oficiales: [OTRO], numMiembros: 2, solicitudes: ['quiere'] });
+  // Primero lo "solicita" el lider, y despues lo acepta: eso es fichar a la fuerza.
+  await assertFails(updateDoc(ref, { solicitudes: ['quiere', 'el_mejor_del_ranking'] }));
+  await assertFails(updateDoc(doc(como(OTRO), 'clanes', 'c1'), { solicitudes: ['quiere', 'el_mejor_del_ranking'] }));
+  // Rechazar si se puede.
+  await assertSucceeds(updateDoc(ref, { solicitudes: [] }));
+});
+
+test('quien se va del clan no nombra oficiales al salir', async () => {
+  await clanDe('jefa', { miembros: ['jefa', UID, OTRO], oficiales: [UID], numMiembros: 3 });
+  const ref = doc(como(UID), 'clanes', 'c1');
+  await assertFails(updateDoc(ref, { miembros: ['jefa', OTRO], oficiales: [OTRO], numMiembros: 2 }));
+  await assertFails(updateDoc(ref, { miembros: ['jefa', OTRO], oficiales: [], numMiembros: 7 }));
+  await assertSucceeds(updateDoc(ref, { miembros: ['jefa', OTRO], oficiales: [], numMiembros: 2 }));
+});
+
+test('un clan no nace con campos inventados ni lo funda quien ya tiene clan', async () => {
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'usuarios', UID), { uid: UID, username: 'Laura', usernameLower: 'laura', clanId: null });
+    await setDoc(doc(ctx.firestore(), 'usuarios', OTRO), { uid: OTRO, username: 'Ana', usernameLower: 'ana', clanId: 'otro' });
+  });
+  const nuevo = (uid, extra) => ({
+    clanId: 'c9', nombre: 'Clan Nueve', color: '#FF5A1F', lider: uid, miembros: [uid], oficiales: [], solicitudes: [],
+    biciRating: 0, numMiembros: 1, logros: [], creado: serverTimestamp(), ...extra,
+  });
+  await assertFails(setDoc(doc(como(UID), 'clanes', 'c9'), nuevo(UID, { territorio: ['001'] })));
+  await assertFails(setDoc(doc(como(UID), 'clanes', 'c9'), nuevo(UID, { numMiembros: 9999 })));
+  await assertFails(setDoc(doc(como(UID), 'clanes', 'c9'), nuevo(UID, { clanId: 'otro_id' })));
+  await assertFails(setDoc(doc(como(UID), 'clanes', 'c9'), nuevo(UID, { nombre: 'mi-web.com' })));
+  await assertFails(setDoc(doc(como(OTRO), 'clanes', 'c9'), nuevo(OTRO)));
+  await assertSucceeds(setDoc(doc(como(UID), 'clanes', 'c9'), nuevo(UID)));
+});
+
+test('un error recogido no se reescribe: solo suma sesiones', async () => {
+  const ref = doc(anonimo(), 'errores_cliente', 'eabc123');
+  await assertSucceeds(setDoc(ref, error(), { merge: true }));
+  await assertFails(setDoc(ref, { ...error(), mensaje: 'Pulsa aqui: falso aviso' }, { merge: true }));
+  await assertFails(setDoc(ref, { ...error(), pila: 'otra pila' }, { merge: true }));
+  await assertFails(setDoc(ref, { ...error(), visto: Timestamp.fromMillis(0) }, { merge: true }));
+});
+
+test('un token con claims inventados no es administracion', async () => {
+  // El claim lo firma Firebase Auth: desde el navegador solo se puede pedir
+  // un token, no escribirlo. Pero ningun otro claim abre el panel.
+  const falso = como(UID, { rol: 'admin', esAdmin: true, admin: 'true' });
+  await assertFails(getDoc(doc(falso, 'config', 'general_privada')));
+  await assertFails(getDocs(collection(falso, 'reportes')));
+  await assertFails(getDocs(collection(falso, 'acceso_lista')));
+});
+
+test('el tutorial solo se marca como visto, nunca se desmarca', async () => {
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'usuarios', UID), { uid: UID, username: 'Laura', usernameLower: 'laura' });
+  });
+  await assertSucceeds(updateDoc(doc(como(UID), 'usuarios', UID), { tutorialVisto: true }));
+  await assertFails(updateDoc(doc(como(UID), 'usuarios', UID), { tutorialVisto: false }));
+  await assertFails(updateDoc(doc(como(UID), 'usuarios', UID), { tutorialVisto: 'si' }));
+  // El aviso del lema regalado, igual: se marca y no se desmarca.
+  await assertSucceeds(updateDoc(doc(como(UID), 'usuarios', UID), { regaloVisto: true }));
+  await assertFails(updateDoc(doc(como(UID), 'usuarios', UID), { regaloVisto: false }));
+});
+
+test('con la verificacion en dos pasos exigida, el admin necesita el segundo paso reciente', async () => {
+  const ahora = Math.floor(Date.now() / 1000);
+  const conTotp = { admin: true, auth_time: ahora - 60, firebase: { sign_in_provider: 'password', sign_in_second_factor: 'totp' } };
+  const viejo = { ...conTotp, auth_time: ahora - 3 * 3600 };
+  const sinTotp = { admin: true, auth_time: ahora - 60, firebase: { sign_in_provider: 'password' } };
+  const reportes = (claims) => getDocs(collection(como('jefa', claims), 'reportes'));
+
+  // Sin exigir: el rol basta, como siempre.
+  await assertSucceeds(reportes(sinTotp));
+  // Encenderla solo con el segundo paso hecho; nadie sin rol.
+  const seguridad = (claims, datos = {}) => setDoc(doc(como('jefa', claims), 'config', 'seguridad'), { adminMfa: true, por: 'jefa', actualizado: serverTimestamp(), ...datos });
+  await assertFails(seguridad(sinTotp));
+  await assertFails(seguridad({ firebase: { sign_in_second_factor: 'totp' }, auth_time: ahora }));
+  await assertSucceeds(seguridad(conTotp));
+  // Exigida: sin segundo paso, o con uno de hace horas, no es admin.
+  await assertFails(reportes(sinTotp));
+  await assertFails(reportes(viejo));
+  await assertSucceeds(reportes(conTotp));
+  // Puede leer la marca para saber que le falta, pero no apagarla.
+  await assertSucceeds(getDoc(doc(como('jefa', sinTotp), 'config', 'seguridad')));
+  await assertFails(seguridad(conTotp, { adminMfa: false }));
+  await assertFails(getDoc(doc(como(UID), 'config', 'seguridad')));
+});
+
+test('no se pueden subir viajes de antes del estreno (1 de noviembre de 2026)', async () => {
+  const db = como(UID);
+  const lote = writeBatch(db);
+  lote.set(doc(db, 'tiempos_viaje', `${UID}_antiguo`), viaje(UID, { fechaViaje: '2026-10-31' }));
+  await assertFails(lote.commit());
+});
+
+test('el banco de casos revisados solo lo ve y lo escribe la administracion', async () => {
+  const admin = como('jefa', { admin: true });
+  await assertSucceeds(setDoc(doc(admin, 'banco_revision', 'v1'), { humana: { decision: 'aprobado' } }));
+  await assertSucceeds(setDoc(doc(admin, 'banco_capturas', 'v1'), { datos: 'data:image/png;base64,AAAA', creado: serverTimestamp() }));
+  await assertFails(setDoc(doc(admin, 'banco_capturas', 'v2'), { datos: 'x', uid: 'u' }));
+  await assertFails(getDoc(doc(como(UID), 'banco_revision', 'v1')));
+  await assertFails(getDoc(doc(como(UID), 'banco_capturas', 'v1')));
+  await assertFails(setDoc(doc(como(UID), 'banco_revision', 'v3'), { humana: { decision: 'aprobado' } }));
+});
+
+test('la actividad por usuario: cada uno la suya, con topes, y solo la lee la administracion', async () => {
+  const dia = '2026-11-01';
+  const ref = doc(como(UID), 'actividad', `${dia}_${UID}`);
+  await assertSucceeds(setDoc(ref, { uid: UID, dia, segundos: 120, visitas: 1, paginas: 3 }));
+  await assertFails(setDoc(doc(como(UID), 'actividad', `${dia}_${OTRO}`), { uid: OTRO, dia, segundos: 1, visitas: 1, paginas: 1 }));
+  await assertFails(setDoc(ref, { uid: UID, dia, segundos: 999999, visitas: 1, paginas: 3 }));
+  await assertFails(getDoc(ref));
+  await assertSucceeds(getDoc(doc(como('jefa', { admin: true }), 'actividad', `${dia}_${UID}`)));
+});
+
+test('el premio de pegatina se pide una vez y lo decide el worker', async () => {
+  const ref = doc(como(UID), 'premios_qr', UID);
+  await assertSucceeds(setDoc(ref, { estado: 'pendiente', creado: serverTimestamp() }));
+  await assertFails(setDoc(ref, { estado: 'pendiente', creado: serverTimestamp() }), 'solo una vez');
+  await assertFails(setDoc(doc(como(OTRO), 'premios_qr', OTRO), { estado: 'resuelto', creado: serverTimestamp() }));
+  await assertFails(setDoc(doc(como(UID), 'premios_qr', OTRO), { estado: 'pendiente', creado: serverTimestamp() }));
+});
+
+test('la administracion puede aprobar un viaje corregido, con el antes apuntado y datos validos', async () => {
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'tiempos_viaje', 'v-corr'), {
+      uid: UID, ruta: '053-393', tiempoSegundos: 820, tiempoFormateado: '13:40', fechaViaje: '2026-11-03',
+      estado: 'revision', verificado: false,
+    });
+  });
+  const admin = doc(como('jefa', { admin: true }), 'tiempos_viaje', 'v-corr');
+  const base = { estado: 'aprobado', verificado: true, revisadoPor: 'jefa', revisadoEn: serverTimestamp(), motivoRevision: null, recalculoPendiente: true };
+  const corr = { ruta: '393-053', tiempoSegundos: 820, tiempoFormateado: '13:40', fechaViaje: '2026-11-03', correccionAdmin: { antes: { ruta: '053-393' }, por: 'jefa' } };
+  // Sin el antes, con una ruta mal formada, o rechazando: no.
+  await assertFails(updateDoc(admin, { ...base, ...corr, correccionAdmin: null }));
+  await assertFails(updateDoc(admin, { ...base, ...corr, ruta: '393' }));
+  await assertFails(updateDoc(admin, { ...base, ...corr, estado: 'rechazado', verificado: false }));
+  await assertFails(updateDoc(admin, { ...base, ...corr, fechaViaje: '2026-10-31' }));
+  // Nadie que no sea administracion.
+  await assertFails(updateDoc(doc(como(UID), 'tiempos_viaje', 'v-corr'), { ...base, ...corr }));
+  await assertSucceeds(updateDoc(admin, { ...base, ...corr }));
+});
+
+test('lo aprobado por la IA: la administracion lo da por bueno (solo encender la marca)', async () => {
+  await entorno.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'tiempos_viaje', 'v-ia'), {
+      uid: UID, ruta: '053-393', tiempoSegundos: 820, fechaViaje: '2026-11-03',
+      estado: 'aprobado', verificado: true, aprobadoPorIA: true, iaRevisada: false,
+    });
+  });
+  const admin = doc(como('jefa', { admin: true }), 'tiempos_viaje', 'v-ia');
+  await assertFails(updateDoc(admin, { iaRevisada: 'si' }));
+  await assertFails(updateDoc(doc(como(UID), 'tiempos_viaje', 'v-ia'), { iaRevisada: true }));
+  await assertSucceeds(updateDoc(admin, { iaRevisada: true }));
 });

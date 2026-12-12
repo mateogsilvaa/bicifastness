@@ -15,8 +15,12 @@ import {
   initializeAuth, onAuthStateChanged, signInWithEmailAndPassword,
   createUserWithEmailAndPassword, signOut, sendPasswordResetEmail,
   sendEmailVerification, browserLocalPersistence,
-  GoogleAuthProvider, signInWithPopup, browserPopupRedirectResolver,
+  GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, browserPopupRedirectResolver,
   getAdditionalUserInfo, verifyPasswordResetCode, confirmPasswordReset, applyActionCode,
+  linkWithCredential,
+  // Verificacion en dos pasos (assets/js/dos-pasos.js).
+  multiFactor, TotpMultiFactorGenerator, getMultiFactorResolver,
+  reauthenticateWithCredential, reauthenticateWithPopup, EmailAuthProvider,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache,
@@ -150,19 +154,51 @@ if (RECAPTCHA_SITE_KEY && !RECAPTCHA_SITE_KEY.startsWith('__')) {
  * en index.html), igual que con un alta que se quedo a medias. Asi el nombre
  * publico lo elige la persona, y nunca se publica su nombre real de Google.
  */
-export function entrarConGoogle() {
+/** La credencial de Google que trae un `account-exists-with-different-credential` (assets/js/vincular-google.js). */
+export function credencialGoogleDeError(error) {
+  try { return GoogleAuthProvider.credentialFromError(error); } catch { return null; }
+}
+
+/** La credencial de Google rehecha con sus tokens, para vincularla. */
+export const credencialGoogle = (idToken, accessToken) => GoogleAuthProvider.credential(idToken || null, accessToken || null);
+
+/** El proveedor de Google de siempre (tambien para volver a identificarse en el panel). */
+export function proveedorGoogle() {
   const proveedor = new GoogleAuthProvider();
+  proveedor.setCustomParameters({ prompt: 'select_account' });
+  return proveedor;
+}
+
+export function entrarConGoogle() {
   // Que pregunte con que cuenta, en vez de entrar sin mas con la ultima usada:
   // en un movil compartido, o con cuenta personal y de trabajo, es lo que evita
   // registrarse con la que no era.
-  proveedor.setCustomParameters({ prompt: 'select_account' });
-  return signInWithPopup(auth, proveedor, browserPopupRedirectResolver);
+  return signInWithPopup(auth, proveedorGoogle(), browserPopupRedirectResolver);
+}
+
+/**
+ * Lo mismo, yendo a Google en la MISMA pestaña y volviendo.
+ *
+ * En la app instalada (pantalla de inicio) la ventana de Google se abre fuera
+ * de la app: se elige la cuenta y la respuesta no vuelve nunca, asi que "no
+ * pasa nada". Con la redireccion no hay segunda ventana. La vuelta se recoge
+ * con `volverDeGoogle` al cargar la pagina.
+ */
+export function entrarConGoogleRedirigiendo() {
+  return signInWithRedirect(auth, proveedorGoogle(), browserPopupRedirectResolver);
+}
+
+/** El resultado al volver de Google (null si no se venia de alli). */
+export function volverDeGoogle() {
+  return getRedirectResult(auth, browserPopupRedirectResolver);
 }
 
 export {
   onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   signOut, sendPasswordResetEmail, sendEmailVerification, getAdditionalUserInfo,
-  verifyPasswordResetCode, confirmPasswordReset, applyActionCode,
+  verifyPasswordResetCode, confirmPasswordReset, applyActionCode, linkWithCredential,
+  multiFactor, TotpMultiFactorGenerator, getMultiFactorResolver,
+  reauthenticateWithCredential, reauthenticateWithPopup, EmailAuthProvider, browserPopupRedirectResolver,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   query, where, orderBy, limit, startAfter, serverTimestamp, increment,
   arrayUnion, arrayRemove, writeBatch, Timestamp,
@@ -215,7 +251,7 @@ export function traducirErrorAuth(error) {
     // Los del popup de Google.
     'auth/popup-closed-by-user': 'Has cerrado la ventana de Google antes de terminar.',
     'auth/cancelled-popup-request': 'Has cerrado la ventana de Google antes de terminar.',
-    'auth/popup-blocked': 'El navegador ha bloqueado la ventana de Google. Permite las ventanas emergentes para esta web y vuelve a pulsar.',
+    'auth/popup-blocked': 'No se ha podido abrir Google desde aquí. Abre la web en Safari o Chrome, o entra con tu correo.',
     'auth/account-exists-with-different-credential': 'Ese correo ya tiene cuenta con contrasena. Entra con tu correo y tu contrasena.',
     // Estos dos son de configuracion, no de la persona: Google sin activar en
     // la consola, o el dominio sin autorizar. Ver docs/PUESTA-EN-MARCHA.md.

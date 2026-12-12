@@ -56,20 +56,35 @@ test('un viaje limpio y plausible se aprueba solo', () => {
   assert.strictEqual(r.señales.length, 0);
 });
 
-test('un tiempo fisicamente imposible se rechaza solo', () => {
-  // Recorrer ~3,5 km en 120 s son mas de 100 km/h.
+test('la velocidad nunca rechaza: un tiempo imposible va a revision', () => {
+  // Recorrer ~3,5 km en 120 s son mas de 100 km/h, incluso en linea recta.
   const r = evaluar(contextoBase({ tiempoSegundos: 120 }));
-  assert.strictEqual(r.decision, 'rechazado');
+  assert.strictEqual(r.decision, 'revision');
   assert.ok(r.señales.some((s) => s.codigo === 'velocidad_imposible'));
-  assert.match(r.resumen, /imposible/);
+  // Sin captura impecable, igual: revision.
+  const sinHoras = { ...lecturaLimpia(120), horaSalida: null, horaLlegada: null };
+  assert.strictEqual(evaluar(contextoBase({ tiempoSegundos: 120, lectura: sinHoras })).decision, 'revision');
+});
+
+test('con captura impecable, una velocidad alta "por calle" pasa: la distancia no conoce los atajos', () => {
+  // 68 km/h por la distancia estimada por calle, pero menos de 32 en linea recta.
+  const recta = METROS / 1.35;
+  const t = Math.round(((recta / 1000) / 28) * 3600);
+  const r = evaluar(contextoBase({ tiempoSegundos: t }));
+  assert.strictEqual(r.decision, 'aprobado');
+  assert.ok(!r.señales.some((s) => /velocidad/.test(s.codigo) && s.gravedad > 0));
 });
 
 test('una velocidad alta pero posible va a revision, no a la basura', () => {
-  // Ajustamos el tiempo para caer entre 21 y 25 km/h.
-  const segundos = Math.round((METROS / 1000) / 23 * 3600);
-  const r = evaluar(contextoBase({ tiempoSegundos: segundos }));
+  // Entre 21 y 25 km/h contando casi en linea recta (recta x 1,1).
+  const segundos = Math.round(((METROS / 1.35) * 1.1 / 1000) / 23 * 3600);
+  // Sin captura que lo respalde del todo (no se leen las horas): a revision.
+  const sinHoras = { ...lecturaLimpia(segundos), horaSalida: null, horaLlegada: null };
+  const r = evaluar(contextoBase({ tiempoSegundos: segundos, lectura: sinHoras }));
   assert.strictEqual(r.decision, 'revision');
   assert.ok(r.señales.some((s) => s.codigo === 'velocidad_sospechosa'));
+  // Con una captura impecable el tiempo es el de BiciMAD: pasa.
+  assert.strictEqual(evaluar(contextoBase({ tiempoSegundos: segundos })).decision, 'aprobado');
 });
 
 test('descuadre entre las horas y el recuadro de duracion = manipulacion', () => {
@@ -580,9 +595,15 @@ test('el reloj del movil no puede marcar antes de la llegada', () => {
 });
 
 test('dos lecturas que no coinciden no aprueban solas', () => {
-  const r = evaluar(contextoBase({ segundaLectura: { ...lecturaLimpia(600), segundosDuracion: 660 } }));
+  // La primera no cuadra con lo declarado y la segunda dice otra cosa: no se sabe leer.
+  const r = evaluar(contextoBase({ lectura: { ...lecturaLimpia(600), segundosDuracion: 700 }, segundaLectura: { ...lecturaLimpia(600), segundosDuracion: 660 } }));
   assert.ok(codigos(r).includes('lectura_sin_consenso'));
-  assert.strictEqual(r.decision, 'revision');
+  assert.notStrictEqual(r.decision, 'aprobado');
+
+  // La primera dice justo lo declarado y la segunda lee peor (un recorte): no es desacuerdo.
+  const recorte = evaluar(contextoBase({ segundaLectura: { ...lecturaLimpia(600), segundosDuracion: 660, origen: '9' }, ancho: 1080, alto: 900 }));
+  assert.ok(!codigos(recorte).includes('lectura_sin_consenso'));
+  assert.strictEqual(recorte.decision, 'aprobado');
 
   // Lo que la segunda no lee no es un desacuerdo.
   const parcial = evaluar(contextoBase({ segundaLectura: { disponible: true, origen: '', destino: '', segundosDuracion: null } }));
@@ -641,14 +662,154 @@ test('el primer trayecto no se rechaza solo por señales sumadas: va a revision'
   // decisiva, pero sumadas pasan del umbral de rechazo.
   const segundos = Math.round((METROS / 1000) / 23 * 3600);
   const salida = 3 * 3600;
-  const lectura = { ...lecturaLimpia(segundos), horaSalida: '03:00:00', horaLlegada: new Date((salida + segundos) * 1000).toISOString().slice(11, 19) };
+  // La captura no cuadra del todo con lo declarado (unos segundos): no es impecable.
+  const lectura = { ...lecturaLimpia(segundos), segundosDuracion: segundos + 20, horaSalida: '03:00:00', horaLlegada: new Date((salida + segundos + 20) * 1000).toISOString().slice(11, 19) };
   const ctx = contextoBase({ tiempoSegundos: segundos, lectura, mejorTiempoPropio: Math.round(segundos * 1.6), velocidadesPrevias: [10, 10, 10, 10, 10] });
 
-  assert.strictEqual(evaluar(ctx).decision, 'rechazado', 'con historial, se rechaza como siempre');
+  // La velocidad ya no suma para rechazar (depende de una distancia estimada):
+  // con historial tambien va a revision.
+  assert.strictEqual(evaluar(ctx).decision, 'revision', 'la velocidad no rechaza');
   const primero = evaluar({ ...ctx, primerViaje: true });
   assert.strictEqual(primero.decision, 'revision');
-  assert.match(primero.resumen, /Primer trayecto/);
 
-  // Lo decisivo se sigue rechazando aunque sea el primero.
-  assert.strictEqual(evaluar(contextoBase({ tiempoSegundos: 120, primerViaje: true })).decision, 'rechazado');
+  // La velocidad, por imposible que sea, ya no rechaza: revision.
+  assert.strictEqual(evaluar(contextoBase({ tiempoSegundos: 120, primerViaje: true })).decision, 'revision');
+});
+
+
+test('una captura impecable no va a revision por ruido: recorte, OCR flojo, lecturas que no coinciden', () => {
+  // El caso real del estreno: captura recortada, la segunda lectura falla,
+  // pero lo leido es exactamente lo declarado y las horas cuadran.
+  const lectura = { ...lecturaLimpia(600), confianza: 45 };
+  const r = evaluar(contextoBase({
+    lectura, ancho: 1080, alto: 900,
+    segundaLectura: { ...lecturaLimpia(600), origen: '9', destino: '', segundosDuracion: 540 },
+  }));
+  assert.strictEqual(r.impecable, true);
+  assert.strictEqual(r.decision, 'aprobado');
+  // El ruido sigue anotado para quien revise, sin peso.
+  assert.ok(r.señales.some((s) => s.codigo === 'formato_no_movil' && s.gravedad === 0));
+});
+
+test('impecable no tapa la trampa: lo declarado distinto de lo leido sigue pesando', () => {
+  const r = evaluar(contextoBase({ tiempoSegundos: 540, lectura: lecturaLimpia(600), ancho: 1080, alto: 900 }));
+  assert.strictEqual(r.impecable, false);
+  assert.notStrictEqual(r.decision, 'aprobado');
+});
+
+
+test('una captura impecable rapida pero posible no va a revision; una imposible si se rechaza', () => {
+  const [o, d] = ['1', '2'];
+  const base = contextoBase();
+  const ruta = base.ruta;
+  // El mismo contexto de siempre con un tiempo que da ~22 km/h estimados.
+  const { velocidadKmh, distanciaCalleMetros } = require('../src/verificacion');
+  const [a, b] = ruta.split('-');
+  const metros = distanciaCalleMetros(a, b);
+  const t = Math.round((metros / 22) * 3.6);
+  const r = evaluar(contextoBase({ tiempoSegundos: t, lectura: lecturaLimpia(t) }));
+  // Con captura impecable la velocidad ni se anota.
+  assert.ok(!r.señales.some((s) => s.codigo === 'velocidad_sospechosa'));
+  assert.strictEqual(r.decision, 'aprobado');
+  assert.ok(velocidadKmh(metros, t) > 21 && o && d);
+});
+
+test('de varias lecturas de la misma captura, se queda la que dice lo declarado', () => {
+  const { mejorLectura } = require('../src/verificacion');
+  const buena = lecturaLimpia(600);
+  const ocho = { ...buena, destino: '113' };               // un digito mal leido
+  const nada = { disponible: false };
+  assert.strictEqual(mejorLectura([ocho, nada, buena], RUTA, 600), buena);
+  assert.strictEqual(mejorLectura([ocho], RUTA, 600), ocho, 'sin otra mejor, la que hay');
+  assert.strictEqual(mejorLectura([buena, { ...buena }], RUTA, 600), buena, 'empate: la primera');
+  // Que una lectura acierte la ruta pero no la duracion no gana a la impecable.
+  assert.strictEqual(mejorLectura([{ ...buena, segundosDuracion: 900 }, buena], RUTA, 600), buena);
+});
+
+test('una captura impecable de otro dia cercano no va a revision; una vieja si', () => {
+  const lectura = { ...lecturaLimpia(600), fecha: '2026-11-02' };
+  const r = evaluar(contextoBase({ lectura, fechaViaje: '2026-11-03' }));
+  const s = r.señales.find((x) => x.codigo === 'fecha_captura_distinta');
+  assert.strictEqual(s.gravedad, 10);
+  assert.strictEqual(r.decision, 'aprobado');
+
+  // Antes del estreno, o de mas de una semana, o posterior a lo declarado: igual que antes.
+  for (const fecha of ['2026-10-30', '2026-11-01']) {
+    const vieja = evaluar(contextoBase({ lectura: { ...lecturaLimpia(600), fecha }, fechaViaje: '2026-11-20' }));
+    assert.strictEqual(vieja.señales.find((x) => x.codigo === 'fecha_captura_distinta').gravedad, 50, fecha);
+  }
+  const despues = evaluar(contextoBase({ lectura: { ...lecturaLimpia(600), fecha: '2026-11-05' }, fechaViaje: '2026-11-03' }));
+  assert.strictEqual(despues.señales.find((x) => x.codigo === 'fecha_captura_distinta').gravedad, 50);
+
+  // Sin captura impecable, el peso de siempre.
+  const turbia = evaluar(contextoBase({ lectura: { ...lecturaLimpia(600), fecha: '2026-11-02', destino: '9' }, fechaViaje: '2026-11-03' }));
+  assert.strictEqual(turbia.señales.find((x) => x.codigo === 'fecha_captura_distinta').gravedad, 50);
+});
+
+test('la misma persona puede subir otro trayecto de una captura que ya subio', () => {
+  const sha = 'a'.repeat(64);
+  const previoMio = { sha, tripId: 't1', uid: 'yo', capturaId: 'c1', firma: { salida: '08:00:00', llegada: '08:10:00' } };
+  const otro = { ...lecturaLimpia(600) }; // sale a las 10:00: otro trayecto
+  const ok = evaluar(contextoBase({ uid: 'yo', capturaId: 'c2', hashSha: sha, shaPrevios: [previoMio], lectura: otro }));
+  assert.ok(!ok.señales.some((s) => s.codigo === 'captura_reutilizada'), 'otro trayecto de mi captura no es reutilizarla');
+
+  // De otra persona, o el mismo trayecto: igual que antes.
+  const ajena = evaluar(contextoBase({ uid: 'otro', capturaId: 'c2', hashSha: sha, shaPrevios: [previoMio], lectura: otro }));
+  assert.ok(ajena.señales.some((s) => s.codigo === 'captura_reutilizada'));
+  const mismo = { ...previoMio, firma: { salida: '10:00:00', llegada: '10:10:00' } };
+  const repetida = evaluar(contextoBase({ uid: 'yo', capturaId: 'c2', hashSha: sha, shaPrevios: [mismo], lectura: otro }));
+  assert.ok(repetida.señales.some((s) => s.codigo === 'captura_reutilizada'));
+});
+
+test('una relectura con las estaciones al reves no gana aunque diga la ruta declarada', () => {
+  const { mejorLectura } = require('../src/verificacion');
+  // Lo real: 110 -> 2 de 16:23 a 16:36. Declarado al reves: 002-110.
+  const real = { disponible: true, esBicimad: true, origen: '110', destino: '2', horaSalida: '16:23', horaLlegada: '16:36', segundosDuracion: 820 };
+  const alReves = { ...real, origen: '2', destino: '110', horaSalida: '16:36', horaLlegada: '16:23' };
+  assert.strictEqual(mejorLectura([real, alReves], RUTA, 820), real);
+});
+
+test('la ruta se corrige con la captura solo si es clara: dos lecturas de acuerdo, misma duracion, horas que cuadran', () => {
+  const { rutaDeLaCaptura } = require('../src/verificacion');
+  // La captura: 177 -> 277, 17:59:28 -> 18:10:16 (648 s). Declarado al reves.
+  const buena = { disponible: true, esBicimad: true, origen: '177', destino: '277', horaSalida: '17:59:28', horaLlegada: '18:10:16', segundosDuracion: 648 };
+  const r = rutaDeLaCaptura([buena, { ...buena }], 648);
+  assert.strictEqual(r.ruta, '177-277');
+  assert.strictEqual(r.lectura.origen, '177');
+
+  // Una sola lectura: no basta.
+  assert.strictEqual(rutaDeLaCaptura([buena, { disponible: false }], 648), null);
+  // Otra duracion: no es este viaje.
+  assert.strictEqual(rutaDeLaCaptura([buena, { ...buena }], 700), null);
+  // Horas que no cuadran con la duracion (o al reves): no.
+  const alReves = { ...buena, horaSalida: '18:10:16', horaLlegada: '17:59:28' };
+  assert.strictEqual(rutaDeLaCaptura([alReves, { ...alReves }], 648), null);
+  // Una estacion que no existe: no.
+  assert.strictEqual(rutaDeLaCaptura([{ ...buena, destino: '999' }, { ...buena, destino: '999' }], 648), null);
+  // Dos rutas firmes distintas con la misma duracion: ambiguo, no.
+  const otra = { ...buena, origen: '236', destino: '165' };
+  assert.strictEqual(rutaDeLaCaptura([buena, { ...buena }, otra, { ...otra }], 648), null);
+  // De los trayectos de una captura del historial: el que tiene esa duracion.
+  const historial = { disponible: true, trayectos: [buena, { ...otra, segundosDuracion: 419, horaSalida: '08:20:09', horaLlegada: '08:27:08' }] };
+  assert.strictEqual(rutaDeLaCaptura([historial, historial], 648).ruta, '177-277');
+});
+
+test('un tiempo declarado mucho mas rapido que el de la captura (y confirmado por sus horas) se rechaza solo', () => {
+  const { tiempoInventado } = require('../src/verificacion');
+  // La captura: este trayecto en 12:00, de 10:00:00 a 10:12:00. Declarado 8:00.
+  const lectura = lecturaLimpia(720);
+  const r = evaluar(contextoBase({ tiempoSegundos: 480, lectura }));
+  assert.strictEqual(r.decision, 'rechazado');
+  assert.ok(r.señales.some((s) => s.codigo === 'tiempo_inventado'));
+
+  // Una sola cifra distinta (12:00 frente a 11:00 o 13:00): puede ser el OCR. A revision.
+  assert.strictEqual(tiempoInventado({ lectura, ruta: RUTA, tiempoSegundos: 660 }), false);
+  // Declarado MAS LENTO que la captura: no gana nada, es un error. No se rechaza.
+  assert.strictEqual(tiempoInventado({ lectura, ruta: RUTA, tiempoSegundos: 900 }), false);
+  // Las horas no confirman la duracion leida: a revision.
+  assert.strictEqual(tiempoInventado({ lectura: { ...lectura, horaLlegada: '10:30:00' }, ruta: RUTA, tiempoSegundos: 480 }), false);
+  // Otra ruta en la captura: no es este trayecto, no se juzga su tiempo.
+  assert.strictEqual(tiempoInventado({ lectura: { ...lectura, destino: '9' }, ruta: RUTA, tiempoSegundos: 480 }), false);
+  // Poca diferencia (menos de un minuto): no.
+  assert.strictEqual(tiempoInventado({ lectura, ruta: RUTA, tiempoSegundos: 680 }), false);
 });

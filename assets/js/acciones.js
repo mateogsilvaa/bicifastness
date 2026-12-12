@@ -264,9 +264,34 @@ export async function solicitarBorradoCuenta(confirmacion) {
  * `recalculoPendiente` avisa al worker de que rehaga la clasificacion: hacerlo
  * desde el navegador costaria cientos de lecturas de la cuota diaria gratuita.
  */
-export async function resolverViaje(viajeId, accion, motivo = null) {
+/**
+ * @param {{ruta: string, tiempoSegundos: number, fechaViaje: string, antes: object}|null} correccion
+ *   La administracion aprueba el viaje con lo que de verdad dice la captura
+ *   (la ruta al reves, un segundo mal tecleado). Queda el antes en el propio
+ *   viaje y en `auditoria_admin`.
+ */
+export async function resolverViaje(viajeId, accion, motivo = null, aprendizaje = null, correccion = null, { deIA = false } = {}) {
   const aprobar = accion === 'aprobar';
   const lote = writeBatch(db);
+
+  // El banco de casos revisados: la captura y lo que decidio una persona, para
+  // poder afinar el verificador con casos reales (scripts/exportar-banco-revision.js).
+  // Sin uid ni nombre: para aprender basta con la imagen, lo declarado, lo que
+  // vio la maquina y lo que decidio la persona.
+  if (aprendizaje?.viaje) {
+    const v = aprendizaje.viaje;
+    const a = aprendizaje.auditoria || {};
+    lote.set(doc(db, 'banco_revision', viajeId), {
+      declarado: { ruta: v.ruta || null, tiempoSegundos: v.tiempoSegundos ?? null, fechaViaje: v.fechaViaje || null },
+      variante: v.varianteCaptura || a.varianteCaptura || null,
+      automatica: { decision: a.decision || null, riesgo: a.riesgo ?? null, señales: (a.señales || []).map((s) => ({ codigo: s.codigo, gravedad: s.gravedad })) },
+      lectura: a.lectura || null,
+      humana: { decision: aprobar ? 'aprobado' : 'rechazado', motivo: motivo || null },
+      conCaptura: Boolean(aprendizaje.captura),
+      creado: serverTimestamp(),
+    });
+    if (aprendizaje.captura) lote.set(doc(db, 'banco_capturas', viajeId), { datos: aprendizaje.captura, creado: serverTimestamp() });
+  }
 
   lote.update(doc(db, 'tiempos_viaje', viajeId), {
     estado: aprobar ? 'aprobado' : 'rechazado',
@@ -275,6 +300,14 @@ export async function resolverViaje(viajeId, accion, motivo = null) {
     revisadoEn: serverTimestamp(),
     motivoRevision: motivo,
     recalculoPendiente: true,
+    ...(deIA ? { iaRevisada: true } : {}),
+    ...(aprobar && correccion ? {
+      ruta: correccion.ruta,
+      tiempoSegundos: correccion.tiempoSegundos,
+      tiempoFormateado: `${String(Math.floor(correccion.tiempoSegundos / 60)).padStart(2, '0')}:${String(correccion.tiempoSegundos % 60).padStart(2, '0')}`,
+      fechaViaje: correccion.fechaViaje,
+      correccionAdmin: { antes: correccion.antes, por: uidActual(), en: serverTimestamp() },
+    } : {}),
   });
 
   // Cada decision manual deja rastro, y en el mismo lote que la decision: un
@@ -283,11 +316,24 @@ export async function resolverViaje(viajeId, accion, motivo = null) {
   // luego (ni por quien lo escribio).
   lote.set(doc(collection(db, 'auditoria_admin')), {
     adminUid: uidActual(),
-    accion: `viaje:${aprobar ? 'aprobado' : 'rechazado'}`,
-    detalle: { viajeId, motivo: motivo || null },
+    accion: `viaje:${deIA ? 'ia-' : ''}${aprobar ? (correccion ? 'corregido' : 'aprobado') : 'rechazado'}`,
+    detalle: {
+      viajeId, motivo: motivo || null,
+      ...(aprobar && correccion ? { antes: correccion.antes, ahora: { ruta: correccion.ruta, tiempoSegundos: correccion.tiempoSegundos, fechaViaje: correccion.fechaViaje } } : {}),
+    },
     creado: serverTimestamp(),
   });
 
+  await lote.commit();
+}
+
+/** Lo que aprobo el lector con IA, repasado y dado por bueno. */
+export async function confirmarAprobadoIA(viajeId) {
+  const lote = writeBatch(db);
+  lote.update(doc(db, 'tiempos_viaje', viajeId), { iaRevisada: true });
+  lote.set(doc(collection(db, 'auditoria_admin')), {
+    adminUid: uidActual(), accion: 'viaje:ia-confirmado', detalle: { viajeId }, creado: serverTimestamp(),
+  });
   await lote.commit();
 }
 
@@ -555,6 +601,8 @@ export async function unirseClan(clanId) {
     // El numero exacto y no un incremento: un clan viejo puede no tener el campo.
     numMiembros: (datos.miembros || []).length + 1,
     solicitudes: arrayRemove(uid),
+    // El worker rehace la ficha publica del clan (nombres) al verla.
+    plantillaPendiente: true,
   });
   await updateDoc(doc(db, 'usuarios', uid), { clanId });
 }
@@ -590,6 +638,7 @@ export async function responderSolicitud(clanId, candidatoUid, aceptar) {
     solicitudes: arrayRemove(candidatoUid),
     miembros: arrayUnion(candidatoUid),
     numMiembros: clan.miembros.length + 1,
+    plantillaPendiente: true,
   });
 }
 
@@ -614,6 +663,7 @@ export async function expulsarMiembro(clanId, miembroUid) {
     // que nadie lo hubiera decidido.
     oficiales: arrayRemove(miembroUid),
     numMiembros: Math.max(0, (clan.miembros || []).length - 1),
+    plantillaPendiente: true,
   });
 }
 
@@ -677,6 +727,7 @@ export async function abandonarClan(clanId) {
       miembros: arrayRemove(uid),
       oficiales: arrayRemove(uid),
       numMiembros: Math.max(0, (clan.miembros || []).length - 1),
+      plantillaPendiente: true,
     });
   }
 

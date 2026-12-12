@@ -31,7 +31,7 @@ import { id, el, icono, reemplazar, abrirHoja, avisar } from '/assets/js/dom.js'
 import { diaMadrid, diaMadridHace, diaProbableDelViaje } from '/assets/js/dia.js';
 import { revisar, LIMITES_CLIENTE } from '/assets/js/precheck.js';
 import { leerExif } from '/assets/js/exif.js';
-import { extraer, cerrar as cerrarLector } from '/assets/js/extraccion.js';
+import { extraer, interpretar, cerrar as cerrarLector } from '/assets/js/extraccion.js';
 import { seguirViaje, recordarViaje, olvidarViaje } from '/assets/js/estado-viaje.js';
 import { marcarPrimerViaje } from '/assets/js/instalar.js';
 import { tomarPendiente, imagenesDe } from '/assets/js/captura-pendiente.js';
@@ -54,8 +54,16 @@ const entradaFoto = id('foto');
 const vista = id('vista-lectura');
 
 let perfil = null;
-/** Cuantos lleva hoy segun el contador de `cupos/{uid}` (#62). */
+/**
+ * El contador de escrituras de `cupos/{uid}` (#62): solo para el id de lo que
+ * se escribe y el freno de las reglas (10 al dia). NO es lo que puntua.
+ */
 let cupo = null;
+/**
+ * Los subidos HOY que cuentan: los rechazados no gastan hueco del dia. Lo
+ * cuenta igual el worker (validarBasico). Null mientras no se sabe.
+ */
+let subidosHoy = null;
 let rutaDelDia = null;
 /** Las capturas que quedan por leer, si se eligieron o soltaron varias. */
 let cola = [];
@@ -63,10 +71,17 @@ let cola = [];
 let preparada = null;
 /** Lo que se va a subir, con lo que haya corregido la persona. */
 let borrador = null;
+// Lo que se leyo de la ultima captura: para subir despues otro trayecto de ella.
+let ultimaLectura = null;
+// El texto que leyo el iPhone (Live Text) cuando se llega desde el atajo.
+let textoAtajo = '';
+let subidosDeLaCaptura = [];
 
 const coma = (n, dec = 1) => Number(n).toFixed(dec).replace('.', ',');
 const ordinal = (n) => `${n}.º`;
-const llevaHoy = () => cupo?.viajes || 0;
+const llevaHoy = () => subidosHoy ?? cupo?.viajes ?? 0;
+// El freno de escrituras de las reglas (`topeDiario()` en firestore.rules).
+const ESCRITURAS_DIA = 10;
 
 // --- Pasos ----------------------------------------------------------------------
 
@@ -103,6 +118,8 @@ function barra(titulo, { atras = false, miniatura = true } = {}) {
 
 function cancelar() {
   cola = [];
+  ultimaLectura = null;
+  subidosDeLaCaptura = [];
   preparada = null;
   borrador = null;
   entradaFoto.value = '';
@@ -163,11 +180,21 @@ function bloqueo() {
 
 onAuthStateChanged(auth, async (usuario) => {
   if (!usuario) { window.location.replace('/entrar/'); return; }
-  const snap = await getDoc(doc(db, 'usuarios', usuario.uid));
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'usuarios', usuario.uid));
+  } catch {
+    reemplazar(id('s-inicio'), el('div', { clase: 'tarjeta-grande pila' }, [
+      el('strong', { texto: 'No se pudo cargar tu perfil' }),
+      el('p', { texto: 'Comprueba la conexión. Si ya elegiste una captura, puedes volver a intentarlo.' }),
+      el('button', { clase: 'btn', texto: 'Reintentar', on: { click: () => location.reload() } }),
+    ]));
+    return;
+  }
   perfil = snap.exists() ? { uid: usuario.uid, ...snap.data() } : { uid: usuario.uid, sinPerfil: true };
 
   if (!perfil.sinPerfil) {
-    try { cupo = await leerCupo(); } catch { cupo = null; /* sin contador se sube igual; lo cuenta el worker */ }
+    [cupo] = await Promise.all([leerCupo().catch(() => null), misViajesRecientes()]);
     // Al aceptar se recupera también la foto que ya había elegido.
     pedirReaceptacion(perfil, async () => {
       await aceptarLegal();
@@ -195,6 +222,49 @@ async function iniciarCaptura() {
     if (pendientes.length) elegirFicheros(pendientes);
     else avisar('No pudimos recuperar la imagen. Elige la captura aquí.');
   }
+
+  // Desde el atajo de iOS (/subir/?pegar=1#texto=...): la captura esta en el
+  // portapapeles y el texto que leyo el iPhone viene en el fragmento (que no
+  // sale del navegador). iOS exige un toque para pegar: se pide con un boton.
+  if (!bloqueo() && new URLSearchParams(location.search).has('pegar')) {
+    try { textoAtajo = decodeURIComponent((location.hash.match(/texto=([^&]*)/) || [])[1] || '').slice(0, 4000); } catch { textoAtajo = ''; }
+    history.replaceState(null, '', '/subir/');
+    pintarPegarDelAtajo();
+  }
+}
+
+function pintarPegarDelAtajo() {
+  // Lo que leyo el iPhone, para enseñar YA que viaje es: la pantalla no se
+  // queda en un boton suelto.
+  const leidos = textoAtajo ? (interpretar(textoAtajo).trayectos || []).map(aViaje).filter(Boolean) : [];
+  const tarjeta = (v) => el('div', { clase: 'atajo-trayecto' }, [
+    el('span', { clase: 'atajo-trayecto-ruta' }, [
+      el('strong', { texto: nombreEstacion(v.origen).split(' - ')[0] }),
+      el('span', { clase: 'apagado', texto: '→' }),
+      el('strong', { texto: nombreEstacion(v.destino).split(' - ')[0] }),
+    ]),
+    el('span', { clase: 'atajo-trayecto-datos' }, [
+      el('span', { clase: 'cifra', texto: formatearTiempo(v.tiempoSegundos) }),
+      v.horaSalida ? el('span', { clase: 'apagado', texto: `${v.horaSalida}${v.horaLlegada ? ` → ${v.horaLlegada}` : ''}` }) : null,
+    ]),
+  ]);
+  const boton = el('button', {
+    clase: 'btn grande', attrs: { type: 'button' },
+    on: { click: pegarDelPortapapeles },
+  }, [icono('pegar', 'icono'), el('span', { texto: leidos.length > 1 ? `Subir estos ${leidos.length} viajes` : 'Subir este viaje' })]);
+  reemplazar(id('s-inicio'), el('div', { clase: 'subir-inicio atajo-pegar' }, [
+    el('div', { clase: 'subir-inicio-cabeza' }, [
+      el('h2', { texto: leidos.length ? (leidos.length > 1 ? 'Tus viajes de BiciMAD' : 'Tu viaje de BiciMAD') : 'Tu captura de BiciMAD' }),
+    ]),
+    leidos.length
+      ? el('div', { clase: 'atajo-trayectos' }, leidos.map(tarjeta))
+      : el('p', { clase: 'apagado', texto: 'El atajo ha copiado la captura. Súbela y comprobamos el viaje.' }),
+    boton,
+    el('p', { clase: 'menor apagado', texto: 'Al pulsar, el iPhone te pide permiso para pegar la captura: toca «Pegar». Luego podrás valorar la bici.' }),
+    el('button', { clase: 'btn plano', texto: 'Elegir otra captura', attrs: { type: 'button' }, on: { click: () => entradaFoto.click() } }),
+  ]));
+  mostrar('inicio');
+  boton.focus();
 }
 
 // --- 3a · Inicio ------------------------------------------------------------------
@@ -221,9 +291,11 @@ async function pegarDelPortapapeles() {
       if (tipo) ficheros.push(new File([await item.getType(tipo)], 'captura.png', { type: tipo }));
     }
     if (ficheros.length) elegirFicheros(ficheros);
+    else avisar('No hay ninguna imagen copiada. Elige la captura de la galería.', 'info');
   } catch {
-    // Sin permiso o sin imagen: el boton solo sale si la habia, asi que esto es
-    // que la han borrado entre medias. Se queda en el inicio.
+    // Sin permiso o sin imagen (o el navegador no deja leer imagenes del
+    // portapapeles): se dice, y queda la galeria.
+    avisar('No se ha podido pegar. Elige la captura de la galería.', 'info');
   }
 }
 
@@ -563,7 +635,7 @@ async function leer() {
 
   vista.src = preparada.url;
   await vista.decode().catch(() => { /* si no decodifica, extraer() lo dira */ });
-  const lectura = await extraer(vista, (estadoOcr, avance) => {
+  let lectura = await extraer(vista, (estadoOcr, avance) => {
     if (preparada?.fichero !== fichero) return;
     pintarLeyendo(avance, estadoOcr === 'recognizing text' ? 'leyendo' : 'preparando');
   });
@@ -573,6 +645,15 @@ async function leer() {
   // pestaña (pantalla en blanco) si se queda cargado. Si no quedan mas
   // capturas por leer, se suelta ya; la siguiente vez sale de la cache.
   if (!cola.length && window.matchMedia('(pointer: coarse)').matches) cerrarLector();
+
+  // Lo que leyo el iPhone (el atajo) suele ser mejor que el lector de la web:
+  // si dice trayectos, se rellena con eso. La imagen es la misma y el servidor
+  // la verifica igual.
+  if (textoAtajo) {
+    const deApple = interpretar(textoAtajo);
+    textoAtajo = '';
+    if (deApple.trayectos?.length) lectura = { ...lectura, ...deApple, disponible: true, esBicimad: true };
+  }
 
   preparada.lectura = lectura.disponible ? lectura : null;
 
@@ -622,6 +703,7 @@ function esCircular(t) {
 }
 
 async function decidirPaso(lectura) {
+  if (Array.isArray(lectura?.trayectos) && lectura.trayectos.length) { ultimaLectura = lectura; subidosDeLaCaptura = []; }
   const candidatos = (lectura.trayectos || []).map(aViaje).filter(Boolean);
   if (candidatos.length > 1) { await irAElegir(candidatos); return; }
 
@@ -828,15 +910,26 @@ function habituales() {
 
 const sinTildes = (t) => String(t).toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
 
+/** Un numero de estacion como se escribe: "111", "111a", "11" (sin los ceros). */
+const ES_NUMERO = /^\d{1,3}[a-z]?$/i;
+const sinCerosDelante = (c) => String(c).replace(/^0+(?=\d)/, '');
+
 function buscarEstaciones(texto) {
   const q = sinTildes(texto.trim());
   if (!q) return [];
-  const numero = /^\d+$/.test(q);
+  // Con letra tambien es un numero: 111A y 111B son dos estaciones distintas
+  // (antes "111a" se buscaba como nombre y no salia nada).
+  const numero = ES_NUMERO.test(q);
+  const buscado = q.toUpperCase();
   return Object.entries(ESTACIONES)
     // Las retiradas y las previstas no pueden ser el origen de un trayecto de hoy.
     .filter(([, e]) => e.estado !== 'retirada' && e.estado !== 'prevista')
-    .filter(([codigo, e]) => (numero ? codigo.startsWith(q) : sinTildes(e.nombre).includes(q)))
-    .sort((a, b) => (numero ? Number(a[0]) - Number(b[0]) : a[1].nombre.localeCompare(b[1].nombre)))
+    .filter(([codigo, e]) => (numero
+      ? codigo.startsWith(buscado) || sinCerosDelante(codigo).startsWith(sinCerosDelante(buscado))
+      : sinTildes(e.nombre).includes(q)))
+    .sort((a, b) => (numero
+      ? (parseInt(a[0], 10) - parseInt(b[0], 10)) || a[0].localeCompare(b[0])
+      : a[1].nombre.localeCompare(b[1].nombre)))
     .slice(0, 6);
 }
 
@@ -863,7 +956,7 @@ function abrirBuscador(cual) {
     const q = campo.value.trim();
     const encontradas = buscarEstaciones(q);
     if (q && !encontradas.length) {
-      reemplazar(lista, el('p', { clase: 'acceso-error', texto: /^\d+$/.test(q) ? 'Esa estación no existe' : 'No hay ninguna estación con ese nombre' }));
+      reemplazar(lista, el('p', { clase: 'acceso-error', texto: ES_NUMERO.test(q) ? 'Esa estación no existe' : 'No hay ninguna estación con ese nombre' }));
       return;
     }
     const iniciales = !q && leida && ESTACIONES[leida] ? [[leida]] : [];
@@ -1000,7 +1093,9 @@ function pintarManual(lectura) {
   const b = borrador;
   const entrada = (cual, etiqueta) => {
     const campo = el('input', {
-      attrs: { id: `m-${cual}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', value: b[cual] || '', 'aria-describedby': `m-${cual}-nombre` },
+      // Teclado de texto y no numerico: hay estaciones con letra (111A, 111B)
+      // y con el numerico no se podian escribir.
+      attrs: { id: `m-${cual}`, type: 'text', inputmode: 'text', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false', autocomplete: 'off', maxlength: '5', value: b[cual] || '', 'aria-describedby': `m-${cual}-nombre` },
     });
     const nombre = el('span', { clase: 'estacion-leida', attrs: { id: `m-${cual}-nombre`, 'aria-live': 'polite' } });
     const comprobar = () => {
@@ -1066,39 +1161,54 @@ function pintarManual(lectura) {
 
 const huellaLogica = (ruta, tiempoSegundos, fechaViaje) => `${ruta}|${tiempoSegundos}|${fechaViaje}`;
 
+let recientes = null;
+/**
+ * UNA consulta acotada, al entrar: lo ya subido, para no ofrecerlo otra vez
+ * (3g), y cuantos de los subidos hoy cuentan, sin los rechazados.
+ */
 async function misViajesRecientes() {
-  // UNA consulta acotada, solo cuando la captura trae mas de un trayecto: para
-  // no ofrecer lo que ya esta subido.
+  if (recientes) return recientes;
   const ya = new Set();
   try {
     const snap = await getDocs(query(
       collection(db, 'tiempos_viaje'), where('uid', '==', perfil.uid), orderBy('creado', 'desc'), limit(60),
     ));
+    let hoy = 0;
     for (const d of snap.docs) {
       const v = d.data();
       ya.add(huellaLogica(v.ruta, v.tiempoSegundos, v.fechaViaje));
+      const subido = v.creado?.toDate?.();
+      if (subido && diaMadrid(subido) === diaMadrid() && v.estado !== 'rechazado') hoy += 1;
     }
+    subidosHoy = hoy;
+    recientes = ya;
   } catch {
-    // Sin esta consulta se ofrecen todos y ya dira el worker si alguno repite.
+    // Sin esta consulta se ofrecen todos y ya dira el worker si alguno repite;
+    // y el cupo sale del contador de escrituras.
+    return ya;
   }
-  return ya;
+  return recientes;
 }
 
 async function irAElegir(candidatos) {
   const yaSubidos = await misViajesRecientes();
   let dia = diaInicial();
+  // Puntuan `quedan`; caben `caben`: del 4.º al 6.º se suben igual, sin puntos
+  // (lo marca el worker), para los km y las estadisticas.
   const quedan = Math.max(0, CUPO - llevaHoy());
+  const caben = Math.max(0, TOPE - llevaHoy());
   const elegidos = new Set();
 
   // Cada trayecto con SU dia si la captura lo trae; si no, el que se elija abajo.
   const diaDe = (c) => c.fecha || dia;
   const pintar = () => {
     const nuevos = candidatos.map((c, i) => ({ c, i, repetido: c.antiguo || yaSubidos.has(huellaLogica(c.ruta, c.tiempoSegundos, diaDe(c))) }));
-    // Se preseleccionan los que caben en el cupo; los que no, se ven pero no
-    // se pueden marcar (3g).
+    // Se preseleccionan los que puntuan; los demas se pueden marcar hasta el
+    // maximo del dia, y van sin puntos. Pasado el maximo, se ven pero no (3g).
     if (!elegidos.size) nuevos.filter((n) => !n.repetido).slice(0, quedan).forEach((n) => elegidos.add(n.i));
     const libres = nuevos.filter((n) => !n.repetido);
-    const noCaben = libres.filter((n) => !elegidos.has(n.i) && elegidos.size >= quedan);
+    const noCaben = libres.filter((n) => !elegidos.has(n.i) && elegidos.size >= caben);
+    const sinPuntos = (i) => [...elegidos].indexOf(i) >= quedan;
     const boton = el('button', {
       clase: 'btn grande', attrs: { type: 'button', disabled: elegidos.size ? null : '' },
       texto: elegidos.size === 1 ? 'Subir 1 trayecto' : `Subir ${elegidos.size} trayectos`,
@@ -1111,12 +1221,14 @@ async function irAElegir(candidatos) {
         el('div', { clase: 'confirmar-imagen solo-escritorio' }, [el('img', { attrs: { src: preparada.url, alt: 'Tu captura' } })]),
         el('div', { clase: 'varios-lista' }, [
           avisosEncima(),
-          el('p', { clase: 'apagado' }, quedan
-            ? ['Hoy te quedan ', el('strong', { texto: quedan === 1 ? '1 que puntúa' : `${quedan} que puntúan` }), '. Elige cuáles.']
-            : ['Hoy ya no te quedan trayectos que puntúen. Puedes subirlos igual, sin puntos, de uno en uno.']),
+          el('p', { clase: 'apagado' }, !caben
+            ? [`Hoy ya has subido ${TOPE} trayectos, el máximo de un día.`]
+            : quedan
+              ? ['Hoy te quedan ', el('strong', { texto: quedan === 1 ? '1 que puntúa' : `${quedan} que puntúan` }), caben > quedan ? '. Elige cuáles; los demás se suben sin puntos.' : '. Elige cuáles.']
+              : ['Hoy ya no te quedan trayectos que puntúen. Los que marques se suben ', el('strong', { texto: 'sin puntos' }), ': suman a tus kilómetros y estadísticas.']),
           ...nuevos.map(({ c, i, repetido }) => {
             const marcado = elegidos.has(i);
-            const bloqueado = repetido || (!marcado && elegidos.size >= quedan);
+            const bloqueado = repetido || (!marcado && elegidos.size >= caben);
             return el('button', {
               clase: `trayecto-opcion ${marcado ? 'marcado' : ''} ${bloqueado ? 'apagado' : ''}`.trim(),
               attrs: { type: 'button', 'aria-pressed': String(marcado), disabled: bloqueado ? '' : null },
@@ -1132,6 +1244,7 @@ async function irAElegir(candidatos) {
                   el('span', { clase: c.fecha ? '' : 'solo-escritorio-i', texto: `${diaDe(c) === diaMadrid() ? 'hoy' : diaDe(c) === diaMadridHace(1) ? 'ayer' : new Date(`${diaDe(c)}T12:00:00Z`).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })} ` }),
                   [c.horaSalida, c.horaLlegada].filter(Boolean).join(' → '),
                   kmEstimados(c.origen, c.destino) ? el('span', { clase: 'solo-escritorio-i', texto: ` · ${String(kmEstimados(c.origen, c.destino).toFixed(1)).replace('.', ',')} km` }) : null,
+                  marcado && sinPuntos(i) ? ' · sin puntos' : null,
                 ]),
               ]),
               el('span', { clase: 'trayecto-tiempo', texto: formatearTiempo(c.tiempoSegundos) }),
@@ -1139,7 +1252,7 @@ async function irAElegir(candidatos) {
           }),
           noCaben.length ? el('p', {
             clase: 'menor apagado',
-            texto: `${noCaben.length === 1 ? `El de las ${noCaben[0].c.horaSalida || 'otra hora'} no cabe` : 'Los demás no caben'} hoy: ya llevas ${llevaHoy()} y puntúan ${CUPO} al día.`,
+            texto: `${noCaben.length === 1 ? `El de las ${noCaben[0].c.horaSalida || 'otra hora'} no cabe` : 'Los demás no caben'} hoy: ya llevas ${llevaHoy()} y el máximo son ${TOPE} al día (${CUPO} puntúan).`,
           }) : null,
           el('div', { clase: 'varios-pie' }, [
             // Solo si alguno no trae su fecha: los que la traen ya van con la suya.
@@ -1237,6 +1350,26 @@ async function escribirViajes(viajes, fechaViaje) {
 
 async function subir(viajes, fechaViaje) {
   if (!viajes.length || !preparada?.dataUrl) return;
+  // El reinicio: lo de antes del primer dia no entra (las reglas tampoco lo dejan).
+  if (viajes.some((v) => String(v.fecha || fechaViaje).slice(0, 10) < LIMITES_CLIENTE.PRIMER_DIA_VIAJES)) {
+    const pista = document.querySelector('.subir-paso:not(.oculto) .subir-enviar .hoy-pista');
+    if (pista) {
+      pista.textContent = 'La competición empezó de cero el 1 de noviembre: solo se pueden subir trayectos desde ese día.';
+      pista.classList.add('error');
+    }
+    return;
+  }
+  // El freno de las reglas: diez escrituras al dia, cuenten o no. Mejor
+  // decirlo que dejar que el lote falle con un "sin permiso".
+  const escritasHoy = cupo && cupo.dia === Math.floor(Date.now() / 86400000) ? cupo.viajes : 0;
+  if (escritasHoy + viajes.length > ESCRITURAS_DIA) {
+    const aviso = document.querySelector('.subir-paso:not(.oculto) .subir-enviar .hoy-pista');
+    if (aviso) {
+      aviso.textContent = `Hoy ya has subido ${escritasHoy} trayectos, el máximo que se puede subir en un día. Sube el resto mañana.`;
+      aviso.classList.add('error');
+    }
+    return;
+  }
   // Mientras se escribe: el boton dice "Subiendo…" y se avisa de no cerrar.
   const botones = document.querySelectorAll('.subir-paso:not(.oculto) .subir-enviar .btn');
   const pista = document.querySelector('.subir-paso:not(.oculto) .subir-enviar .hoy-pista');
@@ -1245,6 +1378,9 @@ async function subir(viajes, fechaViaje) {
 
   try {
     const ids = await escribirViajes(viajes, fechaViaje);
+    if (subidosHoy !== null) subidosHoy += viajes.length;
+    for (const v of viajes) recientes?.add(huellaLogica(v.ruta, v.tiempoSegundos, String(v.fecha || fechaViaje).slice(0, 10)));
+    subidosDeLaCaptura.push(...viajes);
     anotar('subida_enviada');
     marcarPrimerViaje();
     pintarSubido(ids, viajes);
@@ -1257,6 +1393,24 @@ async function subir(viajes, fechaViaje) {
       pista.classList.add('error');
     }
   }
+}
+
+// --- Otro trayecto de la misma captura ------------------------------------------------------
+
+/** Los trayectos leidos en la captura que aun no se han subido. */
+function otrosDeLaCaptura(subidos = []) {
+  const ya = new Set(subidos.map((v) => `${v.horaSalida || ''}|${v.tiempoSegundos}`));
+  return (ultimaLectura?.trayectos || []).filter((t) => !ya.has(`${t.horaSalida || ''}|${t.segundosDuracion}`)
+    && !subidos.some((v) => v.ruta === `${normalizarEstacion(t.origen)}-${normalizarEstacion(t.destino)}` && v.tiempoSegundos === t.segundosDuracion));
+}
+
+function subirOtroDeLaCaptura(subidos) {
+  const [t] = otrosDeLaCaptura(subidos);
+  // Con uno leido, ese (confirmar o completar a mano); sin ninguno, a mano.
+  const lectura = t
+    ? { ...ultimaLectura, ...t, trayectos: [], disponible: true, esBicimad: true }
+    : { disponible: false, trayectos: [] };
+  decidirPaso(lectura);
 }
 
 // --- 3d · Subido, en cola ---------------------------------------------------------------------
@@ -1290,6 +1444,39 @@ async function tarjetaAvisos() {
   ]);
 }
 
+/**
+ * La encuesta de la bici de CADA trayecto subido (11a), una tras otra: al
+ * contestar o saltar una, sale la del siguiente. Con uno solo, como siempre.
+ */
+function encuestasDeBicis(ids, viajes) {
+  const caja = el('div', { clase: 'encuestas-bicis' });
+  const pares = ids.map((viajeId, i) => ({ viajeId, viaje: viajes[i] })).filter((p) => p.viajeId && p.viaje);
+  let i = -1;
+  const siguiente = () => {
+    i += 1;
+    if (i >= pares.length) return;
+    const { viajeId, viaje } = pares[i];
+    const tarjeta = encuestaBici({ bici: viaje.bici, viajeId, ruta: viaje.ruta });
+    const rotulo = pares.length > 1
+      ? el('span', { clase: 'rotulo', texto: `Trayecto ${i + 1} de ${pares.length} · ${nombreEstacion(viaje.origen).split(' - ')[0]} → ${nombreEstacion(viaje.destino).split(' - ')[0]}` })
+      : null;
+    if (rotulo) caja.append(rotulo);
+    caja.append(tarjeta);
+    if (pares.length < 2) return;
+    // Hecha (sale el "Gracias") o saltada (la tarjeta se va): la siguiente.
+    const vigia = new MutationObserver(() => {
+      const hecha = !tarjeta.isConnected || /Gracias\./.test(tarjeta.textContent || '');
+      if (!hecha) return;
+      vigia.disconnect();
+      if (!tarjeta.isConnected) rotulo?.remove();
+      setTimeout(siguiente, 400);
+    });
+    vigia.observe(caja, { childList: true, subtree: true, characterData: true });
+  };
+  siguiente();
+  return caja;
+}
+
 function pintarSubido(ids, viajes = []) {
   const ahora = new Date();
   const lineaTiempo = el('div', { clase: 'linea-tiempo' });
@@ -1313,7 +1500,7 @@ function pintarSubido(ids, viajes = []) {
   // derecha, a la misma altura. En el movil, una columna como en 11a.
   const primero = viajes[0];
   const km = primero ? kmEstimados(primero.origen, primero.destino) : null;
-  const encuesta = ids[0] && primero ? encuestaBici({ bici: primero.bici, viajeId: ids[0], ruta: primero.ruta }) : null;
+  const encuesta = ids[0] && primero ? encuestasDeBicis(ids, viajes) : null;
   reemplazar(id('s-subido'), el('div', { clase: `subir-cuerpo subido${encuesta ? ' con-encuesta' : ''}` }, [
     el('div', { clase: 'subido-izq' }, [
       el('span', { clase: 'subido-marca', attrs: { 'aria-hidden': 'true' } }, [icono('comprobado')]),
@@ -1335,6 +1522,16 @@ function pintarSubido(ids, viajes = []) {
         hayMas
           ? el('button', { clase: 'btn grande', texto: `Leer la siguiente captura (${hayMas})`, attrs: { type: 'button' }, on: { click: siguienteCaptura } })
           : el('a', { clase: 'btn grande', texto: 'Volver a Hoy', attrs: { href: '/' } }),
+        // El historial trae varios y se ha subido uno: el siguiente con la
+        // MISMA captura, con lo que se leyo ya puesto. Si la web no vio mas
+        // trayectos, se rellena a mano (el verificador busca en la captura el
+        // que se declare).
+        preparada ? el('button', {
+          clase: 'btn secundario',
+          texto: otrosDeLaCaptura(subidosDeLaCaptura).length ? 'Subir el otro viaje de esta captura' : 'Hay otro viaje en esta captura',
+          attrs: { type: 'button' },
+          on: { click: () => subirOtroDeLaCaptura(subidosDeLaCaptura) },
+        }) : null,
         el('button', { clase: 'btn plano', texto: 'Subir otro trayecto', attrs: { type: 'button' }, on: { click: () => { cancelar(); entradaFoto.click(); } } }),
       ]),
     ]),

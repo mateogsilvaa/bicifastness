@@ -24,7 +24,7 @@ import { traerAgregado } from '/assets/js/agregados.js';
 import { reportarViaje, guardarFavoritas } from '/assets/js/acciones.js';
 import { diaMadrid, lunesDeLaSemana } from '/assets/js/dia.js';
 import { diaRelativo } from '/assets/js/yo-vistas.js';
-import { botonCompartir, tarjetaRuta } from '/assets/js/compartir.js';
+import { botonCompartir } from '/assets/js/compartir-boton.js';
 import { ESTACIONES } from '/assets/data/estaciones.js';
 import {
   NOMBRES as DIVISIONES, SIN_CLASIFICAR, emblemaLiga, cuandoCambia, fechaCorta as diaDeLiga, nombreGrupo,
@@ -40,7 +40,10 @@ traerAgregado('fotos-mini')
   .catch(() => { /* sin miniaturas, las filas se quedan como estaban */ });
 
 function miniFoto(nombre) {
-  const nodo = el('span', { clase: 'mini-foto', attrs: { 'data-piloto': String(nombre || '').toLowerCase(), 'aria-hidden': 'true' } });
+  // Sin foto, un circulo con su inicial: todas las filas alineadas y cada
+  // piloto con cara, aunque no haya subido foto.
+  const inicial = [...String(nombre || '').trim()][0]?.toLocaleUpperCase('es') || '·';
+  const nodo = el('span', { clase: 'mini-foto', texto: inicial, attrs: { 'data-piloto': String(nombre || '').toLowerCase(), 'aria-hidden': 'true' } });
   ponerFoto(nodo, fotosMini[String(nombre || '').toLowerCase()] || null);
   return nodo;
 }
@@ -85,18 +88,24 @@ const cache = new Map();
  * Trae un agregado. Devuelve null si no existe todavia: el worker los crea la
  * primera vez que aprueba algo, y hasta entonces la pantalla enseña su vacio.
  */
-async function traer(nombre) {
+function traer(nombre) {
   if (cache.has(nombre)) return cache.get(nombre);
   const guardado = leerCache(nombre);
   if (!navigator.onLine) {
     const copia = ultimaTabla(nombre);
-    if (copia) return copia;
+    if (copia) return Promise.resolve(copia);
   }
-  if (guardado !== undefined) { cache.set(nombre, guardado); return guardado; }
+  if (guardado !== undefined) { cache.set(nombre, Promise.resolve(guardado)); return cache.get(nombre); }
+  // La promesa, no el resultado: pedir lo mismo a la vez es una sola lectura.
+  const lectura = leerAgregado(nombre);
+  cache.set(nombre, lectura);
+  return lectura;
+}
+
+async function leerAgregado(nombre) {
   try {
     const snap = await getDoc(doc(db, 'agregados', nombre));
     const datos = snap.exists() ? snap.data() : null;
-    cache.set(nombre, datos);
     guardarCache(nombre, datos);
     guardarTabla(nombre, datos);
     return datos;
@@ -110,10 +119,16 @@ async function traer(nombre) {
     console.debug(`No se ha podido leer agregados/${nombre}`, error);
     const copia = ultimaTabla(nombre);
     if (copia) return copia;
-    cache.set(nombre, null);
     return null;
   }
 }
+
+// Lo que la pantalla va a pedir de todas formas, pedido YA, mientras se
+// comprueba la sesion y se lee el perfil: antes iba despues, en fila. El mapa
+// (colores y nombres de los clanes) lo usan las tres pestañas; los grupos, la
+// de pilotos de quien tiene sesion (se sabe por la copia local, sin leer nada).
+traer('mapa');
+try { if (localStorage.getItem('bf_ultimo_resumen')) traer('grupos'); } catch { /* sin almacenamiento, se pide luego */ }
 
 async function clanesDelMapa() {
   const mapa = await traer('mapa');
@@ -290,7 +305,10 @@ async function pintarPilotos() {
             el('span', { clase: 'col-cab', texto: 'Piloto' }),
             el('span', { clase: 'col-cab', texto: 'Clan' }),
             ...['Sprint', 'Fondo', 'Constancia'].map((t) => el('span', { clase: 'col-cab num', texto: t })),
-            el('span', { clase: 'col-cab num', texto: 'Total ↓' }),
+            // No es la suma de las otras tres: son los puntos de liga de la
+            // semana, los que deciden quien sube. Llamarlo "Total" hacia
+            // pensar que Sprint + Fondo + Constancia tenia que dar esto.
+            el('span', { clase: 'col-cab num', texto: 'Liga ↓', attrs: { title: 'Puntos de liga de esta semana: deciden quién sube el lunes' } }),
           ]
           : [
             el('span', { clase: 'sube', texto: mueven ? `Suben ${cuandoCambia()}` : '' }),
@@ -305,6 +323,7 @@ async function pintarPilotos() {
           flecha: !escritorio,
         })),
       ]),
+      escritorio ? el('p', { clase: 'nota-columnas' , texto: 'Liga: lo que sumas con cada trayecto desde el lunes (decide quién sube). Sprint: tus puntos de podio en las rutas ahora mismo (bajan si te adelantan). Fondo: kilómetros. Constancia: tu mejor racha. Son tablas distintas, no se suman.' }) : null,
       pieActualizado(grupo),
     ]);
     ordenar();
@@ -683,14 +702,23 @@ async function pintarDetalleRuta(ruta, vista = null) {
   const record = filas[0];
   const objetivo = mio?.delante;
   // Tu puesto en esta ruta, como imagen para compartir (assets/js/compartir.js).
-  const compartir = mio ? botonCompartir(() => ({
-    svg: tarjetaRuta({
-      piloto: perfil?.username, origen: nombreDe(ruta, ORIGEN), destino: nombreDe(ruta, DESTINO),
-      puesto: mio.yo.pos, total: mio.total, tiempo: mmss(mio.yo.marca), km,
-    }),
-    fichero: `bicifastness-ruta-${ruta}`,
-    texto: `${ordinal(mio.yo.pos)} de ${mio.total} en ${nombreDe(ruta, ORIGEN)} → ${nombreDe(ruta, DESTINO)} con ${mmss(mio.yo.marca)}. ¿Te atreves? https://bicifastness.es`,
-  }), { clase: 'btn secundario compartir-ruta', texto: 'Compartir' }) : null;
+  const compartir = mio ? botonCompartir(() => {
+    const podio = filas[2]?.marca;
+    return {
+      tipo: 'ruta',
+      datos: {
+        origen: nombreDe(ruta, ORIGEN), destino: nombreDe(ruta, DESTINO), rutaId: ruta,
+        segundos: mio.yo.marca, puesto: mio.yo.pos, total: mio.total,
+        km: km || 0, kmh: km && mio.yo.marca ? km / (mio.yo.marca / 3600) : 0,
+        record: record?.marca || null,
+        faltaPodio: mio.yo.pos > 3 && podio ? Math.max(1, Math.round(mio.yo.marca - podio)) : 0,
+        // En la historia, la tabla de la ruta: los cinco primeros, y tu fila si no estas.
+        filasTitulo: 'Tabla de la ruta',
+        filas: [...filas.slice(0, 5)].map((f) => ({ p: String(f.pos), n: f.nombre, v: mmss(f.marca), yo: f.nombre === perfil?.username })),
+      },
+      piloto: { nombre: perfil?.username || '' },
+    };
+  }, { texto: 'Compartir mi puesto en esta ruta' }) : null;
 
   reemplazar(destino, [
     el('div', { clase: 'detalle-barra' }, [
@@ -838,6 +866,7 @@ async function abrirPiloto(nombre, desde = null) {
   reemplazar(cuerpo, [
     cabeceraPiloto({
       nombre, avatar, banner: vitrina.banner, lema: vitrina.lema,
+      redes: vitrina.redes, desde: vitrina.desde,
       clan: clan?.nombre || null,
       // 12 · Chip junto al nombre en el perfil publico.
       division: division || 'sin-clasificar', liga: clave ? nombreGrupo(clave) : null,

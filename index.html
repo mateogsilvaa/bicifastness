@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://www.google.com https://apis.google.com 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://api.citybik.es; frame-src https://www.google.com https://bicifastness.firebaseapp.com https://recaptcha.google.com; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://www.google.com https://apis.google.com 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://api.citybik.es https://www.google.com/recaptcha/; frame-src https://www.google.com https://bicifastness.firebaseapp.com https://recaptcha.google.com; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="format-detection" content="telephone=no">
@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="description" content="Compite con tus tiempos de BiciMAD en Madrid. Rankings por ruta, clanes y dominio de estaciones.">
 <title>BiciFastness | El circuito urbano de Madrid</title>
+<link rel="canonical" href="https://bicifastness.es/">
 <link rel="icon" href="/images/icono/icono.svg?v=2" type="image/svg+xml">
 <link rel="icon" href="/images/icono/icono-48.png?v=2" sizes="48x48" type="image/png">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -89,7 +90,7 @@
         <p class="mensaje" id="mensaje-google" aria-live="polite"></p>
         <div class="portada-enlaces">
           <a class="azul" href="/register/">Crear cuenta con correo</a>
-          <a class="gris" href="/clasificacion/">Ver el ranking</a>
+          <a class="gris" href="/clasificacion/">Echar un vistazo sin cuenta</a>
         </div>
         <p class="portada-aviso">Proyecto independiente. Sin relación con BiciMAD, la EMT ni el Ayuntamiento de Madrid.</p>
       </div>

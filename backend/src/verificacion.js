@@ -12,9 +12,9 @@
  * El resto suman puntos de riesgo y deciden por umbral.
  */
 
-const { FISICA, RIESGO, IMAGEN, HORARIO } = require('./config');
+const { FISICA, RIESGO, IMAGEN, HORARIO, LIMITES } = require('./config');
 const {
-  buscarEstacion, distanciaMetros, horaASegundos, diaMadrid, minutosDelDiaEnZona,
+  buscarEstacion, construirRuta, distanciaMetros, horaASegundos, diaMadrid, minutosDelDiaEnZona,
 } = require('./util');
 const { distanciaHamming } = require('./imagen');
 
@@ -35,6 +35,11 @@ function distanciaCalleMetros(idOrigen, idDestino) {
   const a = buscarEstacion(idOrigen);
   const b = buscarEstacion(idDestino);
   if (!a || !b) return null;
+  // La distancia ciclable real, si esta en la tabla (scripts/build-distancias.js):
+  // la estimacion se pasa en los tramos directos y daba velocidades
+  // "sospechosas" a viajes normales.
+  const real = require('./distancias').resolver(idOrigen, idDestino);
+  if (real && !real.estimada) return real.metros;
   return distanciaMetros(a, b) * FISICA.FACTOR_CALLEJERO;
 }
 
@@ -51,7 +56,7 @@ function velocidadKmh(metros, segundos) {
  * asistido con corte legal a 25 km/h, asi que hay un suelo duro de tiempo para
  * cada par de estaciones.
  */
-function comprobarFisica({ ruta, tiempoSegundos }) {
+function comprobarFisica({ ruta, tiempoSegundos }, { impecable = false } = {}) {
   const [origen, destino] = ruta.split('-');
   const metros = distanciaCalleMetros(origen, destino);
   const señales = [];
@@ -65,26 +70,45 @@ function comprobarFisica({ ruta, tiempoSegundos }) {
       `Las dos estaciones estan a solo ${Math.round(metros)} m: el trayecto es demasiado corto para competir.`));
   }
 
+  // La velocidad que se ENSEÑA (y la que usa el perfil del piloto) es la de la
+  // distancia estimada por calle.
   const kmh = velocidadKmh(metros, tiempoSegundos);
 
-  // El rechazo por IMPOSIBLE se decide con la distancia MINIMA que puede haber:
-  // la linea recta, menos lo que baila la posicion de las estaciones. La
-  // estimacion por calle (recta x 1,35) es una suposicion, y un rechazo
-  // automatico no puede apoyarse en una suposicion. Para "sospechosa" (que va
-  // a una persona) si vale la estimacion.
-  const recta = metros / FISICA.FACTOR_CALLEJERO;
+  // Con la captura IMPECABLE el tiempo lo ha medido BiciMAD y las estaciones y
+  // las horas cuadran: si sale rapido, lo que esta mal es NUESTRA distancia
+  // (atajos por parques, carriles bici, Madrid Rio...), no el viaje. Ahi la
+  // velocidad no opina. (Noviembre de 2026: uno de 68 km/h "por calle" era
+  // legal y acabo en revision.)
+  // Lo unico que se mira entonces es lo que ni con atajos cabe: mas de 32 km/h
+  // de media en LINEA RECTA (una BiciMAD corta la asistencia a 25). Eso ya no
+  // es la distancia, es una captura retocada con cuidado: a revision, nunca
+  // rechazo.
+  const recta = distanciaMetros(buscarEstacion(origen), buscarEstacion(destino));
   const kmhMinimo = velocidadKmh(Math.max(0, recta - FISICA.MARGEN_POSICION_METROS), tiempoSegundos);
+  if (impecable) {
+    if (kmhMinimo !== null && kmhMinimo > FISICA.VELOCIDAD_IMPOSIBLE_IMPECABLE_KMH) {
+      señales.push(señal('velocidad_imposible', 60,
+        `Al menos ${kmhMinimo.toFixed(1)} km/h en linea recta, con una captura que cuadra: ni con atajos. Requiere revision humana.`,
+        { kmh: Number(kmhMinimo.toFixed(1)), metros: Math.round(recta) }));
+    }
+    return { señales, metros: Math.round(metros), kmh: kmh ? Number(kmh.toFixed(1)) : null };
+  }
+
+  // Sin captura impecable, la velocidad se mide con la distancia MAS CORTA que
+  // puede haber —la linea recta, menos lo que baila la posicion de las
+  // estaciones— y no con la estimacion por calle, que no conoce los atajos. Y
+  // nunca rechaza: como mucho, a revision (las dos van en DE_LECTURA).
+  const kmhCorto = velocidadKmh(recta * 1.1, tiempoSegundos);
 
   if (kmhMinimo !== null && kmhMinimo > FISICA.VELOCIDAD_IMPOSIBLE_KMH) {
-    señales.push(fatal('velocidad_imposible',
-      `Velocidad media de ${kmh.toFixed(1)} km/h sobre ${Math.round(metros)} m estimados ` +
-      `(al menos ${kmhMinimo.toFixed(1)} km/h en linea recta). ` +
-      `Una BiciMAD corta la asistencia a ${FISICA.VELOCIDAD_IMPOSIBLE_KMH} km/h: el tiempo declarado es fisicamente imposible.`,
-      { kmh: Number(kmh.toFixed(1)), metros: Math.round(metros) }));
-  } else if (kmh !== null && kmh > FISICA.VELOCIDAD_SOSPECHOSA_KMH) {
+    señales.push(señal('velocidad_imposible', 60,
+      `Al menos ${kmhMinimo.toFixed(1)} km/h en linea recta: con el tiempo declarado no da. ` +
+      'Puede ser un tiempo mal escrito o una estacion mal leida. Requiere revision humana.',
+      { kmh: Number(kmhMinimo.toFixed(1)), metros: Math.round(recta) }));
+  } else if (kmhCorto !== null && kmhCorto > FISICA.VELOCIDAD_SOSPECHOSA_KMH) {
     señales.push(señal('velocidad_sospechosa', 40,
-      `Velocidad media de ${kmh.toFixed(1)} km/h: posible, pero muy alta para trafico urbano.`,
-      { kmh: Number(kmh.toFixed(1)) }));
+      `${kmhCorto.toFixed(1)} km/h contando casi en linea recta: posible, pero muy alta para trafico urbano.`,
+      { kmh: Number(kmhCorto.toFixed(1)) }));
   } else if (kmh !== null && kmh < FISICA.VELOCIDAD_MINIMA_KMH) {
     señales.push(señal('velocidad_muy_baja', 10,
       `Velocidad media de ${kmh.toFixed(1)} km/h, mas lento que andar.`,
@@ -221,7 +245,15 @@ function comprobarCaptura({ ruta, tiempoSegundos, lectura, segundaLectura }) {
 
   if (lectura.segundosDuracion !== null) {
     const desfase = Math.abs(lectura.segundosDuracion - tiempoSegundos);
-    if (desfase > 60) {
+    if (desfase > 60 && tiempoInventado({ lectura, ruta, tiempoSegundos })) {
+      // La captura muestra ESTE trayecto, con su tiempo confirmado por sus
+      // propias horas, y lo declarado es bastante mas rapido y no por una
+      // cifra mal leida: el tiempo se lo ha puesto el piloto, no BiciMAD.
+      señales.push(fatal('tiempo_inventado',
+        `La captura de este trayecto marca ${lectura.segundosDuracion}s (y sus horas lo confirman), `
+        + `pero se han declarado ${tiempoSegundos}s.`,
+        { leido: lectura.segundosDuracion, declarado: tiempoSegundos }));
+    } else if (desfase > 60) {
       señales.push(señal('tiempo_no_coincide', 60,
         `La captura marca ${lectura.segundosDuracion}s pero se han declarado ${tiempoSegundos}s.`));
     } else if (desfase > 5) {
@@ -231,6 +263,37 @@ function comprobarCaptura({ ruta, tiempoSegundos, lectura, segundaLectura }) {
   }
 
   return señales;
+}
+
+/**
+ * ¿El tiempo declarado esta inventado? Solo si no hay duda de lectura:
+ *   - la captura muestra la MISMA ruta declarada (es este trayecto);
+ *   - su duracion cuadra con sus propias horas de salida y llegada (se ha
+ *     leido bien: las tres cifras dicen lo mismo);
+ *   - lo declarado es MAS RAPIDO, por mas de 60 s y mas de un 10 %;
+ *   - y no es una sola cifra cambiada (un 3 leido como 8 no es trampa).
+ * Pura.
+ */
+function tiempoInventado({ lectura, ruta, tiempoSegundos }) {
+  const leido = lectura?.segundosDuracion;
+  if (!Number.isFinite(leido) || !Number.isFinite(tiempoSegundos)) return false;
+  const sinCeros = (v) => String(v || '').replace(/^0+/, '');
+  const [o, d] = String(ruta || '').split('-').map(sinCeros);
+  if (sinCeros(lectura.origen) !== o || sinCeros(lectura.destino) !== d) return false;
+  const salida = horaASegundos(lectura.horaSalida);
+  const llegada = horaASegundos(lectura.horaLlegada);
+  if (salida === null || llegada === null) return false;
+  let entre = llegada - salida;
+  if (entre < 0) entre += 24 * 3600;
+  const margen = /:\d{2}:\d{2}/.test(`${lectura.horaSalida}${lectura.horaLlegada}`) ? 5 : 65;
+  if (Math.abs(entre - leido) > margen) return false;
+  if (leido - tiempoSegundos <= Math.max(60, leido * 0.1)) return false;
+  // Una sola cifra distinta en mm:ss (con los mismos digitos de largo).
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  const a = mmss(leido);
+  const b = mmss(tiempoSegundos);
+  const unaCifra = a.length === b.length && [...a].filter((c, i) => c !== b[i]).length <= 1;
+  return !unaCifra;
 }
 
 // --- Comprobacion 3: reutilizacion de la captura -----------------------------
@@ -337,7 +400,17 @@ function comprobarDuplicado({ hashSha, hashPerceptual, shaPrevios, hashesPrevios
   // sea. Eso es lo que hace un duplicado de verdad.
   const deOtraCaptura = (previo) => !capturaId || !previo.capturaId || previo.capturaId !== capturaId;
 
-  const duplicadoExacto = (shaPrevios || []).filter(deOtraCaptura).find((p) => p.sha === hashSha);
+  // Y la MISMA persona subiendo otra vez su captura para OTRO trayecto de los
+  // que salen en ella (el historial trae dos y la web solo vio uno, o los sube
+  // de uno en uno). Si es el mismo trayecto, eso ya lo para `viaje_repetido`.
+  const firmaActual = firmaDeLectura(lectura);
+  const otroTrayectoMio = (previo) => Boolean(uid) && previo.uid === uid && previo.firma && firmaActual
+    && horaASegundos(firmaActual.salida) !== null && horaASegundos(previo.firma.salida) !== null
+    && Math.abs(horaASegundos(firmaActual.salida) - horaASegundos(previo.firma.salida)) > 90;
+
+  const duplicadoExacto = (shaPrevios || []).filter(deOtraCaptura)
+    .filter((p) => !otroTrayectoMio(p))
+    .find((p) => p.sha === hashSha);
   if (duplicadoExacto && !esReintento(duplicadoExacto, uid)) {
     if (duplicadoExacto.estado === 'rechazado') {
       // De otra persona y rechazado: no cuenta dos veces, pero que una cuenta
@@ -358,9 +431,9 @@ function comprobarDuplicado({ hashSha, hashPerceptual, shaPrevios, hashesPrevios
 
   if (!hashPerceptual) return señales;
 
-  const firma = firmaDeLectura(lectura);
+  const firma = firmaActual;
   const candidatos = (hashesPrevios || [])
-    .filter((previo) => previo.dhash && deOtraCaptura(previo))
+    .filter((previo) => previo.dhash && deOtraCaptura(previo) && !otroTrayectoMio(previo))
     .map((previo) => ({ ...previo, distancia: distanciaHamming(hashPerceptual, previo.dhash) }))
     .filter((previo) => previo.distancia <= IMAGEN.MAX_DISTANCIA_PERCEPTUAL)
     .sort((a, b) => a.distancia - b.distancia);
@@ -694,21 +767,30 @@ function comprobarReloj({ lectura, subidoEn, fechaViaje }) {
  * segunda lectura no alcanza a leer no cuenta como desacuerdo: solo lo que las
  * dos leen y no coincide.
  */
-function comprobarConsenso({ lectura, segundaLectura }) {
+function comprobarConsenso({ lectura, segundaLectura, ruta, tiempoSegundos }) {
   if (!lectura?.disponible || !segundaLectura?.disponible) return [];
   const sinCeros = (v) => String(v || '').replace(/^0+/, '');
+  const [declOrigen, declDestino] = String(ruta || '').split('-').map(sinCeros);
+  const declarado = { origen: declOrigen, destino: declDestino };
   const discrepan = [];
+  // Lo que la segunda lectura no alcanza a leer bien NO es desacuerdo si la
+  // primera dice exactamente lo que declaro el piloto: la segunda preparacion
+  // de la imagen lee peor los recortes, y castigar eso mandaba a revision
+  // capturas buenas (noviembre de 2026: la mitad de las revisiones). Si la
+  // primera NO coincide con lo declarado, eso ya lo pilla `comprobarCaptura`;
+  // aqui queda lo que de verdad no se sabe leer.
   for (const campo of ['origen', 'destino']) {
     const a = sinCeros(lectura[campo]);
     const b = sinCeros(segundaLectura[campo]);
-    if (a && b && a !== b) discrepan.push(`${campo} ${a}/${b}`);
+    if (a && b && a !== b && a !== declarado[campo]) discrepan.push(campo);
   }
   const d1 = lectura.segundosDuracion;
   const d2 = segundaLectura.segundosDuracion;
-  if (Number.isFinite(d1) && Number.isFinite(d2) && Math.abs(d1 - d2) > 5) discrepan.push(`duracion ${d1}s/${d2}s`);
+  const d1Cuadra = Number.isFinite(tiempoSegundos) && Math.abs(d1 - tiempoSegundos) <= 5;
+  if (Number.isFinite(d1) && Number.isFinite(d2) && Math.abs(d1 - d2) > 5 && !d1Cuadra) discrepan.push('duracion');
   if (!discrepan.length) return [];
   return [señal('lectura_sin_consenso', 40,
-    `Las dos lecturas de la captura no coinciden (${discrepan.join(', ')}).`,
+    `Las dos lecturas de la captura no coinciden en: ${discrepan.join(', ')}.`,
     { discrepan })];
 }
 
@@ -767,7 +849,179 @@ const DE_LECTURA = new Set([
   'tiempo_no_coincide', 'tiempo_desviado', 'fecha_captura_distinta', 'llegada_posterior_a_subida',
   'reloj_anterior_a_llegada', 'reloj_posterior_a_subida', 'lectura_sin_consenso', 'horario_inusual',
   'formato_no_movil',
+  // La velocidad tampoco rechaza nunca sola: depende de una distancia
+  // estimada que no conoce los atajos (comprobarFisica).
+  'velocidad_imposible', 'velocidad_sospechosa',
 ]);
+
+/**
+ * Señales que solo dicen "no estoy seguro de haber leido bien" o "esto es un
+ * poco raro", sin indicio de trampa. Con una captura IMPECABLE (ver abajo) no
+ * aportan nada: lo que importa ya se ha leido y cuadra. Siguen apareciendo en
+ * la auditoria, con gravedad 0, para quien revise.
+ */
+const RUIDO = new Set([
+  // El tiempo de una captura impecable lo ha puesto BiciMAD, no el piloto: si
+  // sale rapido es porque fue rapido (o porque la distancia estimada, recta x
+  // 1,35, se pasa en un tramo directo). Lo IMPOSIBLE sigue rechazandose solo.
+  'velocidad_sospechosa',
+  'formato_no_movil', 'lectura_poco_segura', 'horario_inusual', 'velocidad_muy_baja',
+  'geo_desconocida', 'captura_desviada', 'lectura_sin_consenso', 'horas_ilegibles',
+]);
+
+/**
+ * ¿La captura dice exactamente lo declarado? Es de BiciMAD, se leen las dos
+ * estaciones y son las declaradas, la duracion leida es la declarada (±5 s) y
+ * las horas de salida y llegada cuadran con esa duracion. Quien retoca una
+ * captura para que diga otra cosa no pasa esto: la resta de horas lo delata
+ * (`captura_incoherente`).
+ */
+function capturaImpecable({ lectura, ruta, tiempoSegundos }) {
+  if (!lectura?.disponible || !lectura.esBicimad) return false;
+  const sinCeros = (v) => String(v || '').replace(/^0+/, '');
+  const [o, d] = String(ruta || '').split('-').map(sinCeros);
+  if (!o || sinCeros(lectura.origen) !== o || sinCeros(lectura.destino) !== d) return false;
+  const dur = lectura.segundosDuracion;
+  if (!Number.isFinite(dur) || !Number.isFinite(tiempoSegundos) || Math.abs(dur - tiempoSegundos) > 5) return false;
+  const salida = horaASegundos(lectura.horaSalida);
+  const llegada = horaASegundos(lectura.horaLlegada);
+  if (salida === null || llegada === null) return false;
+  let entre = llegada - salida;
+  if (entre < 0) entre += 24 * 3600;
+  const margen = /:\d{2}:\d{2}/.test(`${lectura.horaSalida}${lectura.horaLlegada}`) ? 5 : 65;
+  return Math.abs(entre - dur) <= margen;
+}
+
+/** ¿El dia que marca la captura es uno en el que se podia subir el viaje? */
+function fechaDentroDePlazo(fechaCaptura, fechaViaje) {
+  const leida = String(fechaCaptura || '');
+  const declarada = String(fechaViaje || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(leida) || !/^\d{4}-\d{2}-\d{2}$/.test(declarada)) return false;
+  if (leida < LIMITES.PRIMER_DIA_VIAJES) return false;
+  // A lo sumo una semana de diferencia con lo declarado, y nunca posterior.
+  const dias = (Date.parse(declarada) - Date.parse(leida)) / 864e5;
+  return Math.abs(dias) <= 7 && leida <= declarada;
+}
+
+/**
+ * La lectura que mejor dice lo declarado, de varias de la MISMA captura.
+ *
+ * Cada preparacion de la imagen falla en sitios distintos (un 8 por un 3, una
+ * fila de Android cortada). Si una de ellas lee exactamente las estaciones y
+ * la duracion declaradas, la captura dice eso: que una lectura equivocada
+ * acierte por casualidad las dos estaciones Y la duracion al segundo no pasa.
+ * Lo que sigue protegiendo de un retoque es lo de siempre: las horas tienen
+ * que cuadrar con la duracion en la lectura elegida (`captura_incoherente`).
+ *
+ * Pura. Devuelve la primera si ninguna mejora.
+ */
+function mejorLectura(lecturas, ruta, tiempoSegundos) {
+  const validas = (lecturas || []).filter((l) => l?.disponible);
+  if (!validas.length) return lecturas?.[0] || null;
+  const sinCeros = (v) => String(v || '').replace(/^0+/, '');
+  const [o, d] = String(ruta || '').split('-').map(sinCeros);
+  // Una lectura cuyas horas no cuadran con su duracion (la llegada antes que
+  // la salida: ha leido las estaciones en otro orden) no puede ganar por
+  // coincidir con lo declarado. Pasó: una preparacion troceo la captura al
+  // reves, dijo justo la ruta declarada (que era la inversa) y se eligio.
+  const coherente = (l) => {
+    const sa = horaASegundos(l.horaSalida);
+    const ll = horaASegundos(l.horaLlegada);
+    if (sa === null || ll === null || !Number.isFinite(l.segundosDuracion)) return true;
+    const margen = /:\d{2}:\d{2}/.test(`${l.horaSalida}${l.horaLlegada}`) ? 5 : 65;
+    return ll >= sa && Math.abs(ll - sa - l.segundosDuracion) <= margen;
+  };
+  const nota = (l) => (coherente(l) ? 0 : -10)
+    + (sinCeros(l.origen) === o ? 1 : 0)
+    + (sinCeros(l.destino) === d ? 1 : 0)
+    + (Number.isFinite(l.segundosDuracion) && Math.abs(l.segundosDuracion - tiempoSegundos) <= 5 ? 1 : 0)
+    + (l.horaSalida && l.horaLlegada ? 0.5 : 0)
+    + (l.esBicimad ? 0.25 : 0)
+    + (capturaImpecable({ lectura: l, ruta, tiempoSegundos }) ? 2 : 0);
+  return validas.reduce((mejor, l) => (nota(l) > nota(mejor) ? l : mejor), validas[0]);
+}
+
+/** Hasta donde dos estaciones son "la de al lado" (la 260 y la 261: 290 m). */
+const METROS_VECINAS = 500;
+/**
+ * Las cifras que el lector confunde de verdad en la letra de BiciMAD. Solo
+ * esas: con cualquier cifra, casi todas las estaciones de numeros seguidos
+ * serian "vecinas" y lo declarado ganaria siempre a la captura.
+ */
+const CIFRAS_GEMELAS = new Set(['01', '10', '38', '83', '68', '86', '56', '65', '17', '71']);
+
+/**
+ * ¿Lo leido es la declarada con UNA cifra mal leida, y ademas estan al lado?
+ * El lector confunde a veces un 0 con un 1 (260 por 261), y entre estaciones
+ * pegadas lo que dice el piloto vale mas que esa cifra: la duracion sale de la
+ * captura y la distancia apenas cambia. Pura.
+ */
+function vecinaConfusable(declarada, leida) {
+  const a = String(declarada || '').replace(/^0+/, '');
+  const b = String(leida || '').replace(/^0+/, '');
+  if (!a || a === b || a.length !== b.length) return false;
+  const distintas = [...a].map((c, i) => c + b[i]).filter(([x, y]) => x !== y);
+  if (distintas.length !== 1 || !CIFRAS_GEMELAS.has(distintas[0])) return false;
+  const ea = buscarEstacion(declarada);
+  const eb = buscarEstacion(leida);
+  if (!ea || !eb || !Number.isFinite(ea.lat) || !Number.isFinite(eb.lat)) return false;
+  return distanciaMetros(ea, eb) <= METROS_VECINAS;
+}
+
+/**
+ * ¿La ruta leida es la declarada salvo vecinas confusables? Cada punta igual o
+ * su vecina, y al menos una distinta. Pura.
+ */
+function soloVecinas(declarada, leida) {
+  const [o, d] = String(declarada || '').split('-');
+  const [lo, ld] = String(leida || '').split('-');
+  if (!o || !d || !lo || !ld || declarada === leida) return false;
+  const igual = (x, y) => String(x).replace(/^0+/, '') === String(y).replace(/^0+/, '');
+  return (igual(o, lo) || vecinaConfusable(o, lo)) && (igual(d, ld) || vecinaConfusable(d, ld));
+}
+
+/**
+ * La ruta que dice la captura, cuando NO es la declarada pero la captura es
+ * clara: para corregir las estaciones sin mandar el viaje a revision.
+ *
+ * Solo devuelve algo si:
+ *   - un trayecto de la captura tiene dos estaciones que existen y distintas,
+ *     la MISMA duracion declarada (±5 s) y horas que cuadran con ella;
+ *   - al menos DOS lecturas distintas (Tesseract, PaddleOCR, relecturas)
+ *     coinciden en esa ruta;
+ *   - y no hay otra ruta que tambien lo cumpla (sin ambigüedad).
+ *
+ * La duracion es lo que decide los puntos y sale de la captura; equivocarse de
+ * estaciones al declarar (la ruta al reves que rellenaba la web, un numero mal
+ * tecleado) no es trampa. Pura.
+ *
+ * @returns {{ ruta: string, lectura: object }|null}
+ */
+function rutaDeLaCaptura(lecturas, tiempoSegundos) {
+  const apoyos = new Map();
+  for (const [i, l] of (lecturas || []).entries()) {
+    if (!l?.disponible) continue;
+    const candidatos = Array.isArray(l.trayectos) && l.trayectos.length ? l.trayectos : [l];
+    for (const t of candidatos) {
+      let ruta;
+      try { ruta = construirRuta(t.origen, t.destino).ruta; } catch { continue; }
+      if (!Number.isFinite(t.segundosDuracion) || Math.abs(t.segundosDuracion - tiempoSegundos) > 5) continue;
+      const sa = horaASegundos(t.horaSalida);
+      const ll = horaASegundos(t.horaLlegada);
+      if (sa === null || ll === null) continue;
+      let entre = ll - sa;
+      if (entre < 0) entre += 24 * 3600;
+      const margen = /:\d{2}:\d{2}/.test(`${t.horaSalida}${t.horaLlegada}`) ? 5 : 65;
+      if (Math.abs(entre - t.segundosDuracion) > margen) continue;
+      if (!apoyos.has(ruta)) apoyos.set(ruta, { lecturas: new Set(), lectura: { ...l, ...t } });
+      apoyos.get(ruta).lecturas.add(i);
+    }
+  }
+  const firmes = [...apoyos].filter(([, a]) => a.lecturas.size >= 2);
+  if (firmes.length !== 1) return null;
+  const [ruta, { lectura }] = firmes[0];
+  return { ruta, lectura: { ...lectura, trayectos: [] } };
+}
 
 /**
  * Ejecuta todas las comprobaciones y decide.
@@ -775,8 +1029,10 @@ const DE_LECTURA = new Set([
  * admin ve exactamente por que se ha tomado la decision.
  */
 function evaluar(contexto) {
-  const fisica = comprobarFisica(contexto);
-  const señales = [
+  const impecable = capturaImpecable(contexto);
+  // `impecable` lo calcula el propio motor, no viene del worker.
+  const fisica = comprobarFisica(contexto, { impecable });
+  const todas = [
     ...fisica.señales,
     ...comprobarCaptura(contexto),
     ...comprobarDuplicado(contexto),
@@ -791,6 +1047,21 @@ function evaluar(contexto) {
     ...comprobarFormato(contexto),
     ...comprobarBici(contexto),
   ];
+  // Con la captura impecable, el ruido se anota pero no pesa.
+  const señales = impecable
+    ? todas.map((s) => (RUIDO.has(s.codigo) && !s.decisiva
+      // Con el OCR casi a ciegas no: que todo coincida podria ser suerte.
+      && !(s.codigo === 'lectura_poco_segura' && (contexto.lectura?.confianza ?? 0) < 35)
+      ? { ...s, gravedad: 0, anotada: true } : s))
+      // La captura dice otro dia, pero todo lo demas es exactamente lo
+      // declarado: es alguien que sube hoy un viaje de ayer y se equivoco de
+      // dia (los 7 casos del estreno que fueron a revision por esto, buenos).
+      // Si ese dia es valido —desde el estreno, sin pasar de hoy— se anota
+      // con poco peso. Una captura vieja de verdad (fuera de plazo) sigue
+      // yendo a revision.
+      .map((s) => (s.codigo === 'fecha_captura_distinta' && fechaDentroDePlazo(s.fechaCaptura, contexto.fechaViaje)
+        ? { ...s, gravedad: 10, anotada: true } : s))
+    : todas;
 
   const decisiva = señales.find((s) => s.decisiva);
   const riesgo = señales.reduce((total, s) => total + s.gravedad, 0);
@@ -829,6 +1100,7 @@ function evaluar(contexto) {
     resumen,
     riesgo,
     señales: señales.map(({ decisiva: _omitida, ...resto }) => resto),
+    impecable,
     metros: fisica.metros,
     kmh: fisica.kmh,
     evaluadoEn: new Date().toISOString(),
@@ -837,5 +1109,7 @@ function evaluar(contexto) {
 }
 
 module.exports = {
+  capturaImpecable, RUIDO, mejorLectura, fechaDentroDePlazo, rutaDeLaCaptura, tiempoInventado,
+  vecinaConfusable, soloVecinas,
   evaluar, distribucion, distanciaCalleMetros, velocidadKmh, DE_LECTURA, firmaDeLectura, compararFirmas,
 };

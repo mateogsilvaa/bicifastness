@@ -42,6 +42,9 @@ import {
 import { tiendaAbierta } from '/assets/js/tienda.js';
 import { estadoAvisos, guiaAvisos, avisoDePrueba } from '/assets/js/guia-avisos.js';
 import { leerVitrina, guardarVitrina, leerConfigRecompensas } from '/assets/js/vitrina.js';
+import { REDES, limpiarUsuario } from '/assets/js/redes.js';
+import { abrirTutorial } from '/assets/js/tutorial.js';
+import { tieneDosPasos, activarDosPasos, desactivarDosPasos, mensajeDosPasos } from '/assets/js/dos-pasos.js';
 import { banner, lema, cabeceraPiloto, colorAvatar } from '/assets/js/perfil-publico.js';
 import { BANNERS, LEMAS, BANNER_POR_DEFECTO, laTiene, comoSeGana, imagenBanner, colaboracionDe } from '/assets/data/recompensas.js';
 
@@ -244,6 +247,8 @@ async function cargarPerfil() {
   estadoAvisos().then((s) => marcarAvisos(TEXTO_AVISOS[s])).catch(() => { /* sin estado, la entrada sin detalle */ });
   tiendaAbierta().then(marcarTienda).catch(() => { /* sin tienda, el menu de siempre */ });
   pintarAjustes(perfil);
+  pintarDosPasos();
+  comprobarAdmin().then(() => { if (esAdminToken) montarAvisosPush(perfil).catch(() => {}); });
 
   // Activados salvo que se hayan apagado a proposito: `undefined` significa que
   // nunca se ha tocado la preferencia, no que este desactivada.
@@ -320,8 +325,78 @@ let configRec = null;
 async function cargarVitrina() {
   [vitrina, configRec] = await Promise.all([leerVitrina(perfil.username), leerConfigRecompensas()]);
   id('ver-mi-ficha').href = `/clasificacion/?piloto=${encodeURIComponent(perfil.username)}`;
+  // La fecha de alta se copia a la ficha publica una vez: el perfil es
+  // privado y la ficha no puede leerlo.
+  if (!vitrina.desde && perfil.creado?.toDate) {
+    guardarVitrina(perfil, vitrina).then(() => { vitrina = { ...vitrina, desde: perfil.creado }; }).catch(() => { /* la proxima vez */ });
+  }
   pintarVitrina();
+  for (const red of Object.keys(REDES)) id(`red-${red}`).value = vitrina.redes?.[red] || '';
 }
+
+// --- Administracion ----------------------------------------------------------------
+//
+// Con el rol de admin (del token firmado, no del perfil), un acceso al panel
+// desde Ajustes y el aviso de "trayecto para revisar" en la lista de avisos.
+
+let esAdminToken = false;
+async function comprobarAdmin() {
+  try {
+    esAdminToken = (await auth.currentUser?.getIdTokenResult())?.claims?.admin === true;
+  } catch { esAdminToken = false; }
+  id('sec-admin').classList.toggle('oculto', !esAdminToken);
+  id('lista-admin').classList.toggle('oculto', !esAdminToken);
+}
+
+// --- Verificacion en dos pasos ----------------------------------------------------
+
+function pintarDosPasos() {
+  const activa = tieneDosPasos(auth.currentUser);
+  id('dos-pasos').checked = activa;
+  id('dos-pasos-detalle').textContent = activa
+    ? 'Activada: al entrar te pediremos el código de tu app de autenticación'
+    : 'Al entrar, además de la contraseña, un código de tu app de autenticación';
+}
+
+id('dos-pasos').addEventListener('change', async (evento) => {
+  const casilla = evento.currentTarget;
+  const quiere = casilla.checked;
+  casilla.disabled = true;
+  estado(id('msg-seguridad'), '');
+  try {
+    if (quiere) {
+      const ok = await activarDosPasos(auth.currentUser);
+      if (ok) estado(id('msg-seguridad'), 'Activada. La próxima vez que entres te pediremos el código.', 'exito');
+    } else if (window.confirm('¿Quitar la verificación en dos pasos? Tu cuenta quedará protegida solo por la contraseña.')) {
+      await desactivarDosPasos(auth.currentUser);
+      estado(id('msg-seguridad'), 'Desactivada.', 'info');
+    }
+  } catch (error) {
+    console.debug('Dos pasos', error);
+    estado(id('msg-seguridad'), mensajeDosPasos(error), 'error');
+  }
+  casilla.disabled = false;
+  pintarDosPasos();
+});
+
+id('ver-tutorial').addEventListener('click', () => abrirTutorial({ uid: usuario?.uid }));
+
+id('panel-vitrina-redes').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const redes = {};
+  for (const [red, datos] of Object.entries(REDES)) {
+    const usuarioRed = limpiarUsuario(red, id(`red-${red}`).value);
+    if (!usuarioRed) continue;
+    if (!datos.patron.test(usuarioRed)) {
+      estado(id('msg-vitrina'), `${datos.nombre}: ${datos.ayuda || 'ese nombre de usuario no es válido'}.`, 'error');
+      id(`red-${red}`).focus();
+      return;
+    }
+    redes[red] = usuarioRed;
+  }
+  await elegirVitrina({ redes });
+  if (id('msg-vitrina').textContent === '') estado(id('msg-vitrina'), 'Redes guardadas.', 'exito');
+});
 
 /** La tarjeta del resumen: tu banner de fondo y tu lema. */
 function pintarTarjetaVitrina() {
@@ -333,7 +408,7 @@ function pintarTarjetaVitrina() {
 
 // La pestaña abierta del editor y si estan desplegados los que faltan por ganar:
 // se recuerdan para que elegir algo no lo pliegue todo otra vez.
-const PANELES_VITRINA = ['banner', 'lema'];
+const PANELES_VITRINA = ['banner', 'lema', 'redes'];
 const verPorGanar = { banner: false, lema: false };
 
 function mostrarPanelVitrina(cual) {
@@ -354,6 +429,7 @@ function pintarVitrina() {
   ponerFoto(avatar, fotoPropiaLocal());
   reemplazar(id('vitrina-previa'), cabeceraPiloto({
     nombre, avatar, banner: vitrina.banner, lema: vitrina.lema,
+    redes: vitrina.redes, desde: vitrina.desde || perfil.creado,
     clan: clanDatos?.nombre || null, division: perfil.division || 'sin-clasificar',
   }));
 
@@ -670,7 +746,12 @@ function pintarAjustes() {
           t.icono ? [icono(t.icono, 'icono peq')] : []),
         el('span', { texto: t.texto }),
       ]);
-      boton.addEventListener('click', () => { elegirTema(t.valor); pintarTemas(); });
+      boton.addEventListener('click', () => {
+        elegirTema(t.valor);
+        for (const b of id('temas').querySelectorAll('button')) {
+          b.setAttribute('aria-pressed', String(b === boton));
+        }
+      });
       return boton;
     }));
   };
@@ -788,8 +869,9 @@ async function montarAvisosPush(datos) {
   ];
 
   // 8o: a la derecha, cuando o donde llega cada uno.
-  const NOTAS = { resumenDiario: '9, 15 y 21 h', viajeResuelto: 'aceptado o no', rachaEnPeligro: '20:00', recordPerdido: '1.º puesto', adelantado: 'tus tramos', recompensa: 'eventos y logros', cambioDivision: 'lunes, cada dos semanas' };
+  const NOTAS = { resumenDiario: '9, 15 y 21 h', revisionPendiente: 'solo admin', viajeResuelto: 'aceptado o no', rachaEnPeligro: '20:00', recordPerdido: '1.º puesto', adelantado: 'tus tramos', recompensa: 'eventos y logros', cambioDivision: 'lunes, cada dos semanas' };
   for (const [tipo, info] of Object.entries(TIPOS_PUSH)) {
+    if (info.soloAdmin && !esAdminToken) continue;
     const fila = interruptor(
       info.etiqueta,
       null,

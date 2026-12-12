@@ -89,7 +89,7 @@ const perfilBase = {
   logros: ['primer-viaje', 'veterano', 'fondo-50', 'racha-7', 'sprint-cinco-tramos', 'explorador-10', 'temporada-2026-08-constancia', 'temporada-2026-07-bronce'],
   // Banners y lemas ganados (assets/data/recompensas.js): uno de cada.
   recompensas: ['metro', 'mas-rapido-que-el-bus', 'biciloverrr', 'im-a-winner'],
-  consentimiento: { terminos: { version: '1.4.0' } },
+  consentimiento: { terminos: { version: '1.5.0' } },
   creado: hace(60 * 24 * 40),
 };
 const perfiles = {
@@ -184,6 +184,23 @@ const datos = {
   'agregados/mapa': { estaciones, clanes: CLANES, resumen: { dominadas: 22, enDisputa: 5 }, actualizado: hace(4) },
   'agregados/portada': { viajesHoy: 57, pilotos: 412, actualizado: hace(4) },
   'agregados/metricas': {
+    // Desde el estreno, inventado (backend/src/metricas.js, calcularEstreno).
+    estreno: (() => {
+      const dias = Array.from({ length: 21 }, (_, i) => {
+        const d = new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10);
+        const ola = Math.round(20 + 15 * Math.sin(i / 3));
+        return { dia: d, altas: Math.max(0, 30 - i + (i % 4) * 3), activos: ola + i * 2, segundosPorActivo: 300 + (i % 5) * 40, visitas: ola * 3, segundosPorVisita: 120 + (i % 3) * 25, viajes: ola + i, km: Math.round((ola + i) * 3.1 * 10) / 10 };
+      });
+      const agrupar = (f) => Object.values(dias.reduce((g, d) => { const k = f(d.dia); g[k] ||= { periodo: k, viajes: 0, km: 0, altas: 0 }; g[k].viajes += d.viajes; g[k].km += d.km; g[k].altas += d.altas; return g; }, {}));
+      return {
+        desde: '2026-11-01', dias,
+        semanas: agrupar((d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); }),
+        meses: agrupar((d) => d.slice(0, 7)),
+        horas: [1, 0, 0, 0, 0, 1, 3, 9, 22, 15, 8, 7, 9, 12, 10, 8, 9, 14, 25, 30, 26, 18, 9, 4],
+        totales: { altas: 420, viajes: 860, km: 2650.4 },
+        adherencia: { dau: 62, dauAyer: 58, wau: 140, mau: 310, stickiness: 20, diasActivosSemana: 2.6, segundosPorUsuarioDia: 410, retencionD1: 38, baseD1: 400, retencionD7: 52, baseD7: 260 },
+      };
+    })(),
     ventanas: Object.fromEntries([['hoy', 1], ['semana', 7], ['mes', 30], ['semestre', 180]].map(([k, f]) => [k, {
       sesiones: 312 * f, paginasVistas: 1400 * f, subidasAbiertas: 137 * f, subidasConFoto: 125 * f, subidasEnviadas: 107 * f,
       subidasFallidas: 3 * f, registrosAbiertos: 20 * f, registrosCompletados: 14 * f, viajesVerificados: 99 * f,
@@ -231,13 +248,28 @@ nombres.slice(0, 8).forEach((n, i) => {
     ...(i === 2 ? { capturaCaduca: new Timestamp(Date.now() + 12 * 864e5) } : {}),
   };
 });
+// Uno que el verificador aprobo corrigiendo la ruta con la captura: sale en
+// admin > Para repasar (la 260 leida como 261).
+datos[`tiempos_viaje/${UID}_corregido`] = {
+  uid: UID, username: perfil.username, ruta: '261-151', tiempoSegundos: 824, fechaViaje: dia(0),
+  estado: 'aprobado', verificado: true, premiado: true, puntos: 109, distanciaMetros: 4460, revisadoPor: 'automatico',
+  corregidoAuto: true, iaRevisada: false, correccionAutomatica: { antes: { ruta: '260-151' } },
+  creado: hace(45), capturaId: `${UID}_c0`,
+};
 
 // La tienda abierta, con enlaces de prueba (no llevan a ningun pago real).
 datos['config/tienda'] = {
   visible: true,
   productos: {
-    camiseta: { activo: true, precio: 24.9, enlacePago: 'https://buy.stripe.com/test_maqueta', variantes: { S: 1, M: 2, L: 3, XL: 4 } },
-    taza: { activo: true, precio: 14.9, enlacePago: 'https://buy.stripe.com/test_maqueta', variantes: { unica: 5 } },
+    camiseta: { activo: true, precio: 24.9, enlacePago: 'https://buy.polar.sh/polar_cl_maqueta', polarProducto: 'prod_cam', variantes: { S: 1, M: 2, L: 3, XL: 4 } },
+    taza: { activo: true, precio: 14.9, enlacePago: 'https://buy.polar.sh/polar_cl_maqueta', polarProducto: 'prod_taza', variantes: { unica: 5 } },
+  },
+  gemas: {
+    packs: {
+      p1: { activo: true, gemas: 100, precio: 1.99, enlacePago: 'https://buy.polar.sh/polar_cl_gemas1', polarProducto: 'prod_g1' },
+      p2: { activo: true, gemas: 600, precio: 9.99, enlacePago: 'https://buy.polar.sh/polar_cl_gemas2', polarProducto: 'prod_g2' },
+    },
+    precios: { neon: 300, noche: 300, 'mas-rapido-que-el-bus': 200, biciloverrr: 150 },
   },
 };
 // localStorage.maqueta_obras = '1' -> la web en construccion (assets/js/puerta.js).
@@ -360,7 +392,34 @@ export async function verifyPasswordResetCode() { return 'piloto@example.com'; }
 export async function confirmPasswordReset() {}
 export async function applyActionCode() {}
 export function getAdditionalUserInfo() { return { isNewUser: false }; }
+export async function linkWithCredential() { return { user: usuario }; }
+export const credencialGoogleDeError = () => null;
+export const credencialGoogle = () => ({});
+// Verificacion en dos pasos (assets/js/dos-pasos.js): de mentira, vale cualquier
+// codigo de 6 cifras.
+const factoresMaqueta = [];
+export function multiFactor() {
+  return {
+    enrolledFactors: factoresMaqueta,
+    getSession: async () => ({}),
+    enroll: async () => { factoresMaqueta.push({ factorId: 'totp', uid: 'f1' }); },
+    unenroll: async () => { factoresMaqueta.length = 0; },
+  };
+}
+export const TotpMultiFactorGenerator = {
+  generateSecret: async () => ({ secretKey: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', generateQrCodeUrl: (c, e) => `otpauth://totp/${e}:${c}?secret=JBSWY3DPEHPK3PXP&issuer=${e}` }),
+  assertionForEnrollment: () => ({}),
+  assertionForSignIn: () => ({}),
+};
+export function getMultiFactorResolver() { return { hints: [{ factorId: 'totp', uid: 'f1' }], resolveSignIn: async () => ({ user: usuario }) }; }
+export async function reauthenticateWithCredential() { return { user: usuario }; }
+export async function reauthenticateWithPopup() { return { user: usuario }; }
+export const EmailAuthProvider = { credential: () => ({}) };
+export const proveedorGoogle = () => ({});
+export const browserPopupRedirectResolver = {};
 export async function entrarConGoogle() { localStorage.removeItem('maqueta_sesion'); return { user: usuario }; }
+export async function entrarConGoogleRedirigiendo() { localStorage.removeItem('maqueta_sesion'); window.location.reload(); }
+export async function volverDeGoogle() { return { user: usuario }; }
 
 export function collection(_db, ...segs) { return { tipo: 'col', path: segs.join('/') }; }
 export function doc(base, ...segs) {

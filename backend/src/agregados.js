@@ -28,7 +28,7 @@ const { limpiarComentario } = require('./bicis');
 const { db } = require('./db');
 const { distribucion } = require('./verificacion');
 const divisiones = require('./divisiones');
-const { diaMadrid, lunesDe } = require('./util');
+const { diaMadrid, lunesDe, avatarSeguro } = require('./util');
 
 /**
  * Lo UNICO que puede viajar a un documento de lectura publica.
@@ -336,6 +336,18 @@ async function leerPendientes() {
 }
 
 /**
+ * ¿Queda algo apuntado de una ejecucion anterior? Una lectura.
+ *
+ * Sin esto, lo que el limitador aplazaba solo se reconstruia cuando alguien
+ * movia otra cosa: con poco movimiento, la clasificacion se quedaba horas sin
+ * el viaje que ya se habia notificado.
+ */
+async function hayPendientes() {
+  const p = await leerPendientes();
+  return p.rutas.length > 0 || p.estaciones.length > 0 || p.pilotos.length > 0 || p.viajes.length > 0;
+}
+
+/**
  * Vacia la lista. Se llama DESPUES de reconstruir, no antes: si la
  * reconstruccion falla, lo apuntado sigue apuntado para el proximo intento.
  */
@@ -483,7 +495,7 @@ async function reconstruir({
       .map(({ u, puntos }, i) => ({
         pos: i + 1,
         nombre: u.username || 'Piloto',
-        avatar: u.avatarUrl || null,
+        avatar: avatarSeguro(u.avatarUrl),
         division: divisiones.esClasificado(u.division) ? u.division : divisiones.SIN_CLASIFICAR,
         clan: u.clanId || null,
         puntos,
@@ -555,6 +567,9 @@ async function reconstruir({
   }
   await db().doc('agregados/grupos').set({
     porPiloto,
+    // Cuantos hay en cada grupo: el worker mete a los recien llegados en el
+    // cobre con mas sitio (divisiones.grupoParaRecienLlegado).
+    tamanos: Object.fromEntries([...grupos].map(([clave, miembros]) => [clave, miembros.length])),
     posiciones,
     ayer,
     dia: hoyDia,
@@ -656,7 +671,7 @@ async function reconstruir({
     return {
       pos: i + 1,
       nombre: piloto?.username || v.username || 'Piloto',
-      avatar: piloto?.avatarUrl || null,
+      avatar: avatarSeguro(piloto?.avatarUrl),
       clan: piloto?.clanId || null,
       marca: v.tiempoSegundos,
       fecha: String(v.fechaViaje || '').slice(0, 10) || null,
@@ -876,6 +891,7 @@ module.exports = {
   deEntradaDeMapa,
   PENDIENTES,
   tocaReconstruir,
+  hayPendientes,
   hayQueReconstruir,
   minutosEntreReconstrucciones,
   MINUTOS_ENTRE_RECONSTRUCCIONES,

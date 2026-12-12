@@ -8,6 +8,9 @@ import {
   auth, onAuthStateChanged, signInWithEmailAndPassword,
   sendPasswordResetEmail, traducirErrorAuth,
 } from '/assets/js/firebase.js';
+// La verificacion en dos pasos (y lo que arrastra) solo si la cuenta la pide
+// al entrar: casi nadie la tiene, y era codigo en la carga de cada pagina.
+const resolverSegundoPaso = (error) => import('/assets/js/dos-pasos.js').then((m) => m.resolverSegundoPaso(error));
 import { aplicarTema, montarAvisoCookies } from '/assets/js/ui.js';
 import { id, el, icono } from '/assets/js/dom.js';
 import { vigilarErrores } from '/assets/js/errores.js';
@@ -15,6 +18,7 @@ import { medir, anotar, volcar } from '/assets/js/metricas.js';
 import { montarBotonGoogle } from '/assets/js/acceso.js';
 import { montarOjo, marcarError } from '/assets/js/campos-acceso.js';
 import { destinoTrasEntrar } from '/assets/js/canje-pendiente.js';
+import { googlePendiente, vincularGooglePendiente } from '/assets/js/vincular-google.js';
 
 // Esta pantalla no usa `iniciarPagina` (no lleva navegacion), y por eso se
 // quedaba fuera de la recogida de errores y de la analitica: justo la pantalla
@@ -42,6 +46,19 @@ onAuthStateChanged(auth, (usuario) => {
   if (usuario && !entrando) window.location.replace(destinoTrasEntrar());
 });
 
+// Viene de pulsar Google con un correo que ya tenia contraseña: se rellena el
+// correo y se explica que pasa.
+function avisoGooglePendiente() {
+  let correo = null;
+  try { correo = sessionStorage.getItem('bf_correo_entrar'); sessionStorage.removeItem('bf_correo_entrar'); } catch { /* sin almacenamiento */ }
+  if (!googlePendiente()) return;
+  if (correo && !campoCorreo.value) campoCorreo.value = correo;
+  mensaje.textContent = 'Ya tienes cuenta con este correo. Entra con tu contraseña y quedará unida a Google.';
+  campoClave.focus();
+}
+document.addEventListener('bf:correo-entrar', avisoGooglePendiente);
+avisoGooglePendiente();
+
 montarBotonGoogle(id('btn-google'), id('mensaje-google'), {
   alEmpezar: () => { entrando = true; },
   alFallar: () => { entrando = false; },
@@ -57,7 +74,10 @@ montarBotonGoogle(id('btn-google'), id('mensaje-google'), {
 function textoDeError(error) {
   if (error?.code === 'auth/invalid-credential' || error?.code === 'auth/wrong-password'
     || error?.code === 'auth/user-not-found') {
-    return 'El correo o la contraseña no son correctos.';
+    // Firebase no dice si la cuenta es de Google (no revela que correos
+    // existen), asi que se cubre ese caso en el mismo mensaje: «He olvidado mi
+    // contraseña» le pone una contraseña a esa MISMA cuenta.
+    return 'El correo o la contraseña no son correctos. Si te registraste con Google, entra con Google, o usa «He olvidado mi contraseña» para crearle una: será la misma cuenta.';
   }
   return traducirErrorAuth(error);
 }
@@ -91,7 +111,13 @@ form.addEventListener('submit', async (evento) => {
     // cuenta en PocketBase con la contrasena escrita aqui: si el usuario no
     // existia alli, la CREABA con la clave introducida, lo que permitia
     // apropiarse de la cuenta de otro con solo conocer su correo.
-    await signInWithEmailAndPassword(auth, email, clave);
+    // Con la verificacion en dos pasos activada, Firebase corta aqui y pide el
+    // codigo (assets/js/dos-pasos.js). Cancelarlo deja la pantalla como estaba.
+    const credencial = await signInWithEmailAndPassword(auth, email, clave).catch(resolverSegundoPaso);
+    if (!credencial) throw Object.assign(new Error('cancelado'), { code: 'cancelado' });
+    const { user } = credencial;
+    // Si venia de "Entrar con Google" con este correo, queda unida a Google.
+    await vincularGooglePendiente(user);
     anotar('login_completado');
     await volcar();
     window.location.replace(destinoTrasEntrar());
@@ -99,6 +125,7 @@ form.addEventListener('submit', async (evento) => {
     entrando = false;
     boton.disabled = false;
     boton.textContent = 'Entrar';
+    if (error?.code === 'cancelado') return;
     marcarError(campoClave, true);
     mensaje.textContent = textoDeError(error);
   }

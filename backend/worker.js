@@ -41,12 +41,17 @@ const {
 } = require('./src/util');
 const imagen = require('./src/imagen');
 const tienda = require('./src/tienda');
+const premiosQr = require('./src/premios-qr');
 const canjes = require('./src/canjes');
 const rutasDestacadas = require('./src/rutas-destacadas');
 const {
-  leerCaptura, releerCaptura, elegirTrayecto, cerrar: cerrarOcr,
+  leerCaptura, releerCaptura, releerCon, PREPARACIONES_EXTRA, elegirTrayecto, cerrar: cerrarOcr,
 } = require('./src/ocr');
-const { evaluar, distanciaCalleMetros, firmaDeLectura } = require('./src/verificacion');
+const {
+  evaluar, distanciaCalleMetros, firmaDeLectura, capturaImpecable, mejorLectura, DE_LECTURA, RUIDO, rutaDeLaCaptura, soloVecinas,
+} = require('./src/verificacion');
+const lectorIA = require('./src/lector-ia');
+const lectorPaddle = require('./src/lector-paddle');
 const puntuacion = require('./src/puntuacion');
 const distancias = require('./src/distancias');
 const rachas = require('./src/rachas');
@@ -65,6 +70,7 @@ const almacen = require('./src/db');
 const PROYECTO_DE_LA_WEB = 'bicifastness';
 
 const misiones = require('./src/misiones');
+const misionesLargas = require('./src/misiones-largas');
 const divisiones = require('./src/divisiones');
 const denuncias = require('./src/denuncias');
 const nombres = require('./src/nombres');
@@ -289,6 +295,10 @@ async function validarBasico(viaje, uid) {
   if (String(viaje.fechaViaje).slice(0, 10) > diaMadrid(subida)) {
     return problema('viaje_futuro', 'No se pueden registrar viajes futuros.');
   }
+  if (String(viaje.fechaViaje).slice(0, 10) < LIMITES.PRIMER_DIA_VIAJES) {
+    return problema('viaje_antes_del_inicio',
+      `Solo cuentan los viajes desde el ${LIMITES.PRIMER_DIA_VIAJES}.`);
+  }
   if (ahora - fecha.getTime() > LIMITES.DIAS_MAX_ANTIGUEDAD * 864e5) {
     return problema('viaje_muy_antiguo',
       `Solo se admiten viajes de los ultimos ${LIMITES.DIAS_MAX_ANTIGUEDAD} dias.`);
@@ -297,16 +307,23 @@ async function validarBasico(viaje, uid) {
   // Cupo diario, contado en el servidor. En el navegador se puede saltar
   // cualquier limite abriendo la consola.
   //
-  // Con la consulta de agregacion, no trayendose los documentos: de esto solo
-  // hace falta el numero, y traerlos costaba una lectura por viaje del dia —
-  // sesenta con una cuenta que inunde — por cada viaje procesado. El conteo
-  // cobra una lectura por cada MIL documentos contados.
+  // Por el dia de SUBIDA (en Madrid), y los RECHAZADOS NO GASTAN HUECO: un
+  // trayecto que no cuenta no le quita sitio al siguiente. Por eso se traen
+  // los documentos y no basta con contarlos: hace falta su estado. Son pocos,
+  // como mucho los diez que dejan escribir las reglas al dia (`topeDiario()`).
+  // Y solo los subidos ANTES que este: el orden decide cual es el 4.º.
   const inicioHoy = inicioDelDiaMadrid(new Date());
-  const hoy = (await db.collection('tiempos_viaje')
+  const yo = viaje.creado?.toMillis?.() ?? ahora;
+  const deHoy = await db.collection('tiempos_viaje')
     .where('uid', '==', uid)
     .where('creado', '>=', admin.firestore.Timestamp.fromMillis(inicioHoy))
-    .count()
-    .get()).data().count;
+    .get();
+  const antes = deHoy.docs.filter((d) => {
+    if (d.id === viaje._ref?.id) return false;
+    const v = d.data();
+    return v.estado !== 'rechazado' && (v.creado?.toMillis?.() ?? 0) < yo;
+  }).length;
+  const hoy = antes + 1;
 
   // El propio viaje que estamos procesando cuenta dentro del resultado.
   //
@@ -661,14 +678,43 @@ async function procesar(doc) {
   // rechazados por `ruta_no_coincide`.
   // Con que trayecto de la captura se compara: el de su ruta, su dia y su tiempo.
   const cual = { tiempoSegundos: viaje.tiempoSegundos, fecha: String(viaje.fechaViaje || '').slice(0, 10) };
-  const lectura = elegirTrayecto(await leerCaptura({ buffer, mime }), viaje.ruta, cual);
+  const primera = elegirTrayecto(await leerCaptura({ buffer, mime }), viaje.ruta, cual);
 
   // Y otra vez, con otra preparacion de la imagen: lo que decide el viaje
   // (estaciones y duracion) tiene que salir igual en las dos (consenso). Solo
   // si la primera ha leido una captura de BiciMAD; si no, ya va a revision.
-  const segundaLectura = lectura.disponible && lectura.esBicimad
-    ? elegirTrayecto(await releerCaptura({ buffer }), viaje.ruta, cual)
+  // Las relecturas solo leen numeros: que es de BiciMAD (y la variante) ya lo
+  // ha dicho la primera, y sin heredarlo una relectura perfecta salia como
+  // "no parece BiciMAD" y mandaba el viaje a revision.
+  const heredar = (l) => (l?.disponible ? {
+    ...l, esBicimad: primera.esBicimad, confianza: l.confianza ?? primera.confianza, variante: primera.variante,
+  } : l);
+  const segundaLectura = primera.disponible && primera.esBicimad
+    ? heredar(elegirTrayecto(await releerCaptura({ buffer }), viaje.ruta, cual))
     : null;
+
+  // Si ninguna de las dos dice exactamente lo declarado, mas preparaciones,
+  // hasta que una lo diga (`verificacion.mejorLectura`). Casi todo lo que iba
+  // a revision era esto: una captura buena con un digito mal leido en una de
+  // las preparaciones. Solo cuesta tiempo en las que no cuadran a la primera.
+  const lecturas = [primera, segundaLectura].filter(Boolean);
+  const cuadra = (l) => capturaImpecable({ lectura: l, ruta: viaje.ruta, tiempoSegundos: viaje.tiempoSegundos });
+  // PaddleOCR (src/lector-paddle.js): lee linea a linea y en orden, que es lo
+  // que Tesseract hace mal en las tarjetas del historial. Va antes que las
+  // preparaciones extra porque casi siempre basta con el.
+  if (primera.disponible && primera.esBicimad && !lecturas.some(cuadra)) {
+    const conPaddle = heredar(elegirTrayecto(await lectorPaddle.leerConPaddle({ buffer }), viaje.ruta, cual));
+    if (conPaddle.disponible) lecturas.push(conPaddle);
+    else console.log(`  [${doc.id}] PaddleOCR no disponible (${conPaddle.error})`);
+  }
+  if (primera.disponible && primera.esBicimad && !lecturas.some(cuadra)) {
+    for (const prep of PREPARACIONES_EXTRA) {
+      const otra = heredar(elegirTrayecto(await releerCon({ buffer, ...prep }), viaje.ruta, cual));
+      lecturas.push(otra);
+      if (cuadra(otra)) break;
+    }
+  }
+  let lectura = mejorLectura(lecturas, viaje.ruta, viaje.tiempoSegundos) || primera;
 
   // Quien mas ha llevado esa bici ese dia, para ver si coincide en la hora.
   const usosBici = await usosDeLaBici(lectura, viaje);
@@ -679,7 +725,7 @@ async function procesar(doc) {
   const editorDeclarado = imagen.editorEn(viaje.metadatos?.software);
 
   // 5. Veredicto.
-  const veredicto = evaluar({
+  const contextoVeredicto = {
     ruta: viaje.ruta,
     tiempoSegundos: viaje.tiempoSegundos,
     lectura,
@@ -708,7 +754,83 @@ async function procesar(doc) {
     ancho: inspeccion.ancho,
     alto: inspeccion.alto,
     ...contexto,
-  });
+  };
+  let veredicto = evaluar(contextoVeredicto);
+
+  // 5b. Ultimo recurso antes de la cola de revision: un modelo de vision lee
+  // la captura (src/lector-ia.js). Solo si lo unico que la manda a revision es
+  // la LECTURA —ninguna señal de trampa pesa— y solo para APROBAR: con su
+  // lectura la captura tiene que quedar impecable y pasar las mismas
+  // comprobaciones. Si no, todo sigue como estaba.
+  const soloLectura = veredicto.decision === 'revision'
+    // Lo de lectura y el "ruido" (velocidad algo alta, formato...): con una
+    // lectura impecable el ruido ya no pesa. Nada que huela a trampa.
+    && veredicto.señales.every((s) => !s.gravedad || DE_LECTURA.has(s.codigo) || RUIDO.has(s.codigo));
+  if (soloLectura && primera.disponible && lectorIA.disponible()) {
+    const cruda = elegirTrayecto(await lectorIA.leerConIA({ buffer }), viaje.ruta, cual);
+    // Que es de BiciMAD ya lo vio el OCR; el modelo solo transcribe numeros.
+    const leidaIA = cruda.disponible ? { ...cruda, esBicimad: cruda.esBicimad || primera.esBicimad } : cruda;
+    if (leidaIA.disponible) {
+      const conIA = mejorLectura([...lecturas, leidaIA], viaje.ruta, viaje.tiempoSegundos);
+      const veredictoIA = conIA && cuadra(conIA) ? evaluar({ ...contextoVeredicto, lectura: conIA }) : null;
+      console.log(`  [${doc.id}] lector IA: ${veredictoIA ? veredictoIA.decision : 'no cuadra'}`);
+      if (veredictoIA?.decision === 'aprobado') {
+        lectura = conIA;
+        veredicto = { ...veredictoIA, lectorIA: true };
+      }
+    } else {
+      console.log(`  [${doc.id}] lector IA no disponible (${leidaIA.error})`);
+    }
+  }
+
+  // 5c. Estaciones mal declaradas. Si lo UNICO que falla es que la ruta no es
+  // la declarada (ninguna señal de trampa) y la captura dice con claridad otra
+  // ruta con la MISMA duracion —al menos dos lecturas de acuerdo, horas que
+  // cuadran—, se corrige la ruta y se evalua entero otra vez con ella. Si pasa,
+  // se aprueba con la ruta de la captura y la administracion lo repasa
+  // ("Para repasar"). Casi siempre es la ruta al reves que rellenaba la web o
+  // un numero mal tecleado.
+  const soloRuta = veredicto.decision === 'revision'
+    && veredicto.señales.some((s) => s.codigo === 'ruta_no_coincide' && s.gravedad)
+    && veredicto.señales.every((s) => !s.gravedad || DE_LECTURA.has(s.codigo) || RUIDO.has(s.codigo));
+  let contextoDeRuta = contexto;
+  if (soloRuta) {
+    const dicha = rutaDeLaCaptura(lecturas, viaje.tiempoSegundos);
+    // La de al lado con una cifra cambiada (260 leido como 261): eso es el
+    // lector, no el piloto. Se queda la ruta DECLARADA y no se manda a repasar.
+    if (dicha && soloVecinas(viaje.ruta, dicha.ruta)) {
+      const [o, d] = viaje.ruta.split('-');
+      const comoDijo = { ...dicha.lectura, origen: o, destino: d };
+      const otra = evaluar({ ...contextoVeredicto, lectura: comoDijo });
+      console.log(`  [${doc.id}] estacion vecina mal leida: ${dicha.ruta} es ${viaje.ruta} (${otra.decision})`);
+      if (otra.decision === 'aprobado') {
+        lectura = comoDijo;
+        veredicto = { ...otra, estacionVecina: { leida: dicha.ruta } };
+      }
+    } else if (dicha && dicha.ruta !== viaje.ruta) {
+      const corregido = { ...viaje, ruta: dicha.ruta };
+      const contextoNuevo = await reunirContexto(corregido, uid, hashSha, hashPerceptual, capturaId);
+      const otra = evaluar({ ...contextoVeredicto, ...contextoNuevo, ruta: dicha.ruta, lectura: dicha.lectura });
+      console.log(`  [${doc.id}] ruta corregida por la captura: ${viaje.ruta} -> ${dicha.ruta} (${otra.decision})`);
+      if (otra.decision === 'aprobado') {
+        const antes = viaje.ruta;
+        viaje.ruta = dicha.ruta;
+        lectura = dicha.lectura;
+        contextoDeRuta = contextoNuevo;
+        veredicto = { ...otra, rutaCorregida: { antes, ahora: dicha.ruta } };
+      }
+    }
+  }
+
+  // Conjunto de entrenamiento de cifras (scripts/entrenar-cifras.py): los
+  // recortes de la lupa cuyo texto confirma un viaje aprobado con captura
+  // impecable. Sin uid ni nombre: un numero de estacion o una hora sueltos.
+  if (veredicto.decision === 'aprobado' && veredicto.impecable && !SIMULAR) {
+    // Con la ruta DECLARADA si se corrigio: si no, un 260 mal leido como 261
+    // entraba al entrenamiento como "261" y el lector lo aprendia.
+    await guardarMuestrasCifras(doc.id, primera, lectura, veredicto.rutaCorregida?.antes || viaje.ruta)
+      .catch((error) => console.warn(`  [${doc.id}] muestras de cifras no guardadas:`, error.message));
+  }
 
   // Lo que se LEYO en la captura, para que la cola de revision pueda enseñar
   // lado a lado lo declarado y lo leido (#15). Sin esto, quien revisa ve las
@@ -758,8 +880,8 @@ async function procesar(doc) {
     });
 
   await resolver(doc, veredicto, {
-    mejorTiempoRuta: contexto.mejorTiempoRuta,
-    marcaUltimoPuntuable: contexto.marcaUltimoPuntuable,
+    mejorTiempoRuta: contextoDeRuta.mejorTiempoRuta,
+    marcaUltimoPuntuable: contextoDeRuta.marcaUltimoPuntuable,
   });
   return veredicto.decision;
 }
@@ -818,12 +940,15 @@ async function escribirAuditoria(viajeId, veredicto) {
 
 /** Escribe el veredicto y, si procede, recalcula la clasificacion. */
 async function resolver(doc, veredicto, { mejorTiempoRuta = null, marcaUltimoPuntuable = null } = {}) {
-  const viaje = doc.data();
+  // Con la ruta corregida por la captura (5c), todo lo de abajo —puntos,
+  // podio, aviso— va con la ruta buena.
+  const viaje = { ...doc.data(), ...(veredicto.rutaCorregida ? { ruta: veredicto.rutaCorregida.ahora } : {}) };
   const aprobado = veredicto.decision === 'aprobado';
 
   // El de aprobado sale despues de `premiar`, con los puntos de verdad (07 ·
   // 7a: "Verificado · +69 pts"). Aqui todavia no se saben.
   if (!aprobado) await avisarPorPush(doc.id, viaje, veredicto.decision);
+  if (veredicto.decision === 'revision') await avisarRevisionAAdmins(viaje);
 
   // El analisis completo NO va dentro del viaje.
   //
@@ -856,6 +981,17 @@ async function resolver(doc, veredicto, { mejorTiempoRuta = null, marcaUltimoPun
       : {}),
     revisadoPor: 'automatico',
     revisadoEn: AHORA(),
+    // Aprobado gracias al lector con IA: la administracion lo repasa en su
+    // pestaña del panel ("Aprobados por IA") y puede anularlo.
+    ...(veredicto.lectorIA && aprobado ? { aprobadoPorIA: true, iaRevisada: false } : {}),
+    // La ruta corregida con lo que dice la captura (5c): queda el antes y se
+    // repasa en el panel junto a lo de la IA.
+    ...(veredicto.rutaCorregida && aprobado ? {
+      ruta: viaje.ruta,
+      correccionAutomatica: { antes: { ruta: veredicto.rutaCorregida.antes }, en: AHORA() },
+      corregidoAuto: true,
+      iaRevisada: false,
+    } : {}),
     // Marca para el aviso de revision lenta. En `false` y no ausente: un campo
     // que falta no lo devuelve ninguna consulta de Firestore, y sin poder
     // filtrar habria que traer la cola entera y descartar en memoria — que es
@@ -873,6 +1009,7 @@ async function resolver(doc, veredicto, { mejorTiempoRuta = null, marcaUltimoPun
         : undefined),
     });
     await avisarPorPush(doc.id, viaje, 'aprobado', sumados);
+    await colocarRecienLlegado(viaje.uid);
     await apuntarBiciVista(veredicto.lectura?.numeroBici, viaje);
     // Los puntos de la ruta SI se rehacen viaje a viaje: cambian la
     // clasificacion y el siguiente viaje de la tanda tiene que verla al dia.
@@ -1418,6 +1555,35 @@ async function premiar(doc, viaje) {
       }
     }
 
+    // Misiones de la semana y del mes. Igual que las del dia: del perfil ya
+    // leido, sin lecturas, y los puntos en el propio viaje (se devuelven si se
+    // anula).
+    let progresoLargas = {};
+    if (puntua) {
+      const finalesPrevios = new Set(Object.keys(previo.puntosPorRuta || {}).map((r) => String(r).split('-')[1]).filter(Boolean));
+      const largas = misionesLargas.aplicarViaje(previo, diaDelViaje, {
+        distanciaMetros: metros,
+        velocidadKmh: kmh,
+        tiempoSegundos: viaje.tiempoSegundos || 0,
+        ruta: viaje.ruta,
+        horaSalida: viaje.franja?.salida || null,
+      }, {
+        esEstacionNueva: Boolean(destino) && !finalesPrevios.has(destino),
+        esRecord: Boolean(marcaPrevia && viaje.tiempoSegundos && viaje.tiempoSegundos < marcaPrevia),
+        esRutaSemana: multRuta > 1,
+        racha: racha.racha,
+        diarias: completadasAhora,
+      }, diaMadrid());
+      progresoLargas = largas.campos;
+      if (largas.extra > 0) {
+        puntos = {
+          ...puntos,
+          total: puntos.total + largas.extra,
+          desglose: { ...puntos.desglose, misionesLargas: largas.extra },
+        };
+      }
+    }
+
     const nuevasInsignias = insigniasTrasElViaje();
 
     tx.update(refUsuario, {
@@ -1433,6 +1599,7 @@ async function premiar(doc, viaje) {
       ...(completadasAhora ? { misionesCompletadas: admin.firestore.FieldValue.increment(completadasAhora) } : {}),
       ...(puntua ? {} : { viajesSinPuntos: admin.firestore.FieldValue.increment(1) }),
       ...(progresoMisiones ? { misiones: progresoMisiones } : {}),
+      ...progresoLargas,
       racha: racha.racha,
       mejorRacha: racha.mejorRacha,
       escudos: racha.escudos,
@@ -1494,7 +1661,7 @@ async function premiar(doc, viaje) {
  * aparecido, no la marca conseguida, y quitarsela meses despues a alguien
  * castiga mas de lo que corrige.
  */
-async function revertirPremio(doc, viaje) {
+async function revertirPremio(doc, viaje, { avisar = true } = {}) {
   if (viaje.uid) pilotosTocados.add(String(viaje.uid));
   const refUsuario = db.doc(`usuarios/${viaje.uid}`);
   const menos = admin.firestore.FieldValue.increment;
@@ -1523,6 +1690,8 @@ async function revertirPremio(doc, viaje) {
   await doc.ref.update({ premiado: false });
   console.log(`  [${doc.id}] revertidos ${viaje.puntos || 0} puntos y `
     + `${((viaje.distanciaMetros || 0) / 1000).toFixed(2)} km`);
+  // Una correccion de ruta no anula nada: se rehace y ya.
+  if (!avisar) return;
 
   // Y se le dice. Anular un viaje le quita a alguien puntos que ya tenia: si no
   // se avisa, lo que ve es que su puntuacion ha bajado sola de un dia para otro
@@ -1581,8 +1750,17 @@ async function prepararDia() {
   const hoy = diaMadrid();
   const refMisiones = db.doc(`config/misiones/dias/${hoy}`);
 
-  if (!(await refMisiones.get()).exists) {
-    if (!SIMULAR) await refMisiones.set(misiones.generar(hoy));
+  // Con las de la semana y el mes dentro: cero lecturas mas en el navegador.
+  // Un documento de antes de que existieran se completa.
+  const yaHay = await refMisiones.get();
+  if (!yaHay.exists || !yaHay.data().semana) {
+    if (!SIMULAR) {
+      await refMisiones.set({
+        ...misiones.generar(hoy),
+        semana: misionesLargas.generar('semana', misionesLargas.periodoDe('semana', hoy)),
+        mes: misionesLargas.generar('mes', misionesLargas.periodoDe('mes', hoy)),
+      });
+    }
     console.log(`Misiones del ${hoy} preparadas.`);
   }
 
@@ -1734,10 +1912,26 @@ async function aplicarDecisionesManuales() {
     //
     // `premiado` es la marca de que ya sumo, asi que no se paga dos veces si la
     // pasada se corta entre esto y quitar `recalculoPendiente`.
+    // Corregido en "Para repasar" un viaje que ya habia sumado: se deshace lo
+    // de la ruta de antes (sin avisarle: no se le anula nada) y se suma con la
+    // buena. `correccionAplicada` evita hacerlo dos veces.
+    const correccion = viaje.correccionAdmin;
+    const enMs = correccion?.en?.toMillis?.() || 0;
+    if (viaje.verificado === true && viaje.premiado === true && correccion && enMs !== (viaje.correccionAplicada || 0)) {
+      if (correccion.antes?.ruta) rutas.add(correccion.antes.ruta);
+      if (!SIMULAR) {
+        await revertirPremio(doc, viaje, { avisar: false });
+        await premiar(doc, { ...viaje, premiado: false });
+        await doc.ref.update({ correccionAplicada: enMs });
+      } else console.log(`  [${doc.id}] se rehacerian los puntos con la ruta corregida`);
+      console.log(`  [${doc.id}] corregido a mano: ${correccion.antes?.ruta} -> ${viaje.ruta}`);
+    }
+
     if (viaje.verificado === true && viaje.premiado !== true) {
       if (!SIMULAR) {
         const sumados = await premiar(doc, viaje);
         await avisarPorPush(doc.id, viaje, 'aprobado', sumados);
+        await colocarRecienLlegado(viaje.uid);
       } else console.log(`  [${doc.id}] se premiaria el viaje aprobado a mano`);
       aprobadosAMano.push(doc);
     }
@@ -1755,8 +1949,12 @@ async function aplicarDecisionesManuales() {
     // llegaba por correo era el automatico, y el que decide una persona —que
     // es el que mas explicacion merece— se quedaba en un cambio de color en el
     // historial. Sale una vez: `recalculoPendiente` se apaga justo debajo.
-    if (viaje.estado === 'rechazado' && viaje.premiado !== true
+    // Tambien si lo aprobo el lector con IA y la administracion lo anula: ahi
+    // ya habia sumado, y quitarle los puntos sin decirle nada no se entiende.
+    if (viaje.estado === 'rechazado' && (viaje.premiado !== true || viaje.aprobadoPorIA === true || viaje.corregidoAuto === true)
       && viaje.revisadoPor && viaje.revisadoPor !== 'automatico') {
+      // Y al movil, como cuando decide la maquina.
+      await avisarPorPush(doc.id, viaje, 'rechazado');
       await avisarPorCorreo(viaje.uid, 'viaje_rechazado', {
         ruta: viaje.ruta,
         motivo: viaje.motivoRevision || 'Quien lo ha revisado no ha podido darlo por bueno.',
@@ -1951,6 +2149,67 @@ async function avisarPorPush(viajeId, viaje, decision, puntos = null) {
     await push.enviar(viaje.uid, 'viajeResuelto', { ...texto, url: '/yo/' }, { simular: SIMULAR });
   } catch (error) {
     console.warn(`  push no enviado (${viajeId}):`, error.message);
+  }
+}
+
+/**
+ * Un piloto nuevo con la liga recien empezada entra ya en un grupo de cobre
+ * (divisiones.grupoParaRecienLlegado) en vez de esperar al cierre. Dos
+ * lecturas como mucho (su perfil y el indice de grupos, este una vez por
+ * ejecucion), y solo despues de un trayecto aprobado. Nunca lanza.
+ */
+let indiceGrupos = null;
+async function colocarRecienLlegado(uid) {
+  try {
+    const ref = db.doc(`usuarios/${uid}`);
+    const u = (await ref.get()).data() || {};
+    if (divisiones.esClasificado(u.division) || u.grupoLiga || (u.divisionMaxima ?? -1) >= 0) return null;
+    if (indiceGrupos === null) indiceGrupos = (await db.doc('agregados/grupos').get()).data() || {};
+    const tamanos = { ...(indiceGrupos.tamanos || {}) };
+    const clave = divisiones.grupoParaRecienLlegado({ division: u.division, divisionMaxima: u.divisionMaxima, grupo: u.grupoLiga }, tamanos, diaMadrid());
+    if (!clave) return null;
+    if (!SIMULAR) {
+      await ref.update({
+        division: 'cobre', grupoLiga: clave, divisionMaxima: 0,
+        // Hoy lo enseña una vez: ya compites, no esperas a la tabla de sin clasificar.
+        ultimoCambioDivision: { desde: divisiones.SIN_CLASIFICAR, hasta: 'cobre', puesto: null, total: null, puntos: u.puntosLiga || 0, fecha: diaMadrid(), aMitad: true },
+      });
+    }
+    indiceGrupos.tamanos = { ...tamanos, [clave]: (tamanos[clave] || 0) + 1 };
+    await push.enviar(uid, 'cambioDivision', {
+      titulo: 'Ya compites en Cobre',
+      cuerpo: 'Has llegado con la liga empezada: entras ya en un grupo con lo que llevas.',
+      url: '/clasificacion/',
+    }, { simular: SIMULAR }).catch(() => { /* sin aviso: ya esta en su grupo igual */ });
+    console.log(`  entra ya en ${clave} (liga recien empezada)`);
+    return clave;
+  } catch (error) {
+    console.warn('  no se ha podido colocar al recien llegado:', error.message);
+    return null;
+  }
+}
+
+/**
+ * A la administracion, al movil: hay un trayecto en la cola de revision.
+ * Quien es admin sale de `usuarios.esAdmin` (lo pone scripts/set-admin.js);
+ * se lee una vez por ejecucion. Nunca lanza.
+ */
+let admins = null;
+async function avisarRevisionAAdmins(viaje) {
+  try {
+    if (admins === null) {
+      admins = (await db.collection('usuarios').where('esAdmin', '==', true).select().get()).docs.map((d) => d.id);
+    }
+    const [origen, destino] = String(viaje.ruta || '').split('-');
+    const nombre = (id) => buscarEstacion(id)?.nombre || id;
+    const tramo = origen && destino ? `${nombre(origen)} → ${nombre(destino)}` : 'Un trayecto';
+    for (const uid of admins) {
+      await push.enviar(uid, 'revisionPendiente', {
+        titulo: 'Trayecto para revisar', cuerpo: `${tramo}. Está en la cola de revisión.`, url: '/admin/#revision',
+      }, { simular: SIMULAR });
+    }
+  } catch (error) {
+    console.warn('  aviso de revision a la administracion no enviado:', error.message);
   }
 }
 
@@ -2378,6 +2637,26 @@ async function avisarRevisionesLentas() {
  * pasada lo reintenta entero: las dos operaciones son idempotentes, asi que a
  * quien ya se proceso no le vuelve a pasar nada.
  */
+/**
+ * El banco de casos revisados a mano se guarda 24 meses (politica de
+ * privacidad, apartado 4). Una consulta al dia, casi siempre vacia.
+ */
+async function caducarBancoRevision() {
+  if (SIMULAR) return 0;
+  const caducados = await db.collection('banco_revision')
+    .where('creado', '<', admin.firestore.Timestamp.fromMillis(Date.now() - 730 * 864e5)).limit(100).get();
+  for (const d of caducados.docs) {
+    await db.doc(`banco_capturas/${d.id}`).delete();
+    await d.ref.delete();
+  }
+  if (caducados.size) console.log(`Banco de revisiones: ${caducados.size} caso(s) de hace mas de 24 meses borrados.`);
+  // Y las muestras de cifras, a los 12 meses.
+  const viejas = await db.collection('dataset_cifras')
+    .where('creado', '<', admin.firestore.Timestamp.fromMillis(Date.now() - 365 * 864e5)).limit(200).get();
+  for (const d of viejas.docs) await d.ref.delete();
+  return caducados.size + viejas.size;
+}
+
 async function trabajoDiario() {
   const hoy = diaMadrid();
   // Un documento suelto bajo `config`, como `config/agregados_pendientes`. Solo
@@ -2404,6 +2683,8 @@ async function trabajoDiario() {
 
     const rescatados = await clanes.rescatarSinLider({ simular: SIMULAR });
     if (rescatados) console.log(`Clanes: ${rescatados} rescatado(s) de un lider inactivo.`);
+
+    await caducarBancoRevision();
 
     if (!SIMULAR) await ref.set({ ultimoDia: hoy }, { merge: true });
     return true;
@@ -2836,6 +3117,16 @@ function avisarAdmin(asunto, cuerpo, enlace = null) {
  */
 async function resolverCanjes() {
   try {
+    await premiosQr.procesarPremiosQr({
+      db, admin, simular: SIMULAR,
+      avisar: (uid) => push.enviar(uid, 'recompensa', {
+        titulo: '¡Premio de la pegatina!', cuerpo: 'Ya puedes ponértelo en tu perfil público.', url: '/yo/#perfil',
+      }, { simular: SIMULAR }),
+    });
+  } catch (error) {
+    console.warn('No se han podido sortear los premios de pegatina:', error.message);
+  }
+  try {
     await canjes.procesarCanjes({
       db,
       admin,
@@ -2852,9 +3143,11 @@ async function resolverCanjes() {
 }
 
 /**
- * La tienda: los pagos nuevos de Stripe pasan a pedidos de la imprenta
- * (src/tienda.js). Sin `STRIPE_SECRET_KEY` no hace nada ni lee nada. Nunca
- * lanza: un fallo de Stripe o de la imprenta no puede tumbar la verificacion.
+ * La tienda: los pagos nuevos de Polar pasan a gemas o a pedidos de la
+ * imprenta (src/tienda.js), y se atienden los canjes de gemas. Sin
+ * `POLAR_ACCESS_TOKEN` no se cobra nada, pero las gemas que ya haya se pueden
+ * seguir gastando. Nunca lanza: un fallo de Polar o de la imprenta no puede
+ * tumbar la verificacion.
  */
 async function venderEnLaTienda() {
   try {
@@ -2869,6 +3162,11 @@ async function venderEnLaTienda() {
     });
   } catch (error) {
     console.warn('No se ha podido procesar la tienda:', error.message);
+  }
+  try {
+    await tienda.procesarCanjesGemas({ db, admin, simular: SIMULAR });
+  } catch (error) {
+    console.warn('No se han podido resolver los canjes de gemas:', error.message);
   }
 }
 
@@ -3043,58 +3341,62 @@ async function procesarCola(cuenta) {
   return cola.size;
 }
 
-async function main() {
-  console.log(SIMULAR ? '=== SIMULACION: no se escribe nada ===' : '=== Worker de verificacion ===');
+/**
+ * Pone al dia las clasificaciones, el mapa y la portada (los agregados).
+ *
+ * Se llama al acabar la ejecucion y TAMBIEN en mitad, en cuanto una pasada
+ * aprueba algo: la ejecucion dura unos nueve minutos dando vueltas a la cola,
+ * y esperar al final era que el push de "te han adelantado" llegase y la
+ * clasificacion siguiera sin el piloto nuevo hasta un cuarto de hora despues.
+ *
+ * Tres reglas:
+ * - Con aprobados nuevos no se espera el cuarto de hora: un tiempo que entra
+ *   en la clasificacion se tiene que ver ya (el push dice "ya cuenta"). Solo
+ *   si la cuota aprieta se respeta el limitador, y entonces con quince minutos.
+ * - Sin movimiento en esta ejecucion, se mira igualmente si quedo algo
+ *   apuntado de una anterior. Antes solo se reconstruia si ESTA ejecucion
+ *   habia movido algo, asi que lo que el limitador aplazaba se quedaba
+ *   esperando a que alguien subiera otro viaje: con poco movimiento, horas.
+ * - En degradado o simulacion, nada: se apunta para la proxima.
+ *
+ * Nunca lanza: los agregados no pueden tumbar la verificacion.
+ */
+/**
+ * Guarda las muestras confirmadas de cifras de un viaje aprobado. Una
+ * escritura por viaje como mucho; se borran a los 12 meses (trabajo diario).
+ */
+async function guardarMuestrasCifras(viajeId, primera, lectura, ruta) {
+  const sinCeros = (v) => String(v || '').replace(/^0+/, '');
+  const [o, d] = String(ruta || '').split('-').map(sinCeros);
+  const horas = [lectura.horaSalida, lectura.horaLlegada].filter(Boolean);
+  const buenas = (primera.recortesCifras || []).filter((r) => (r.tipo === 'estacion'
+    ? [o, d].includes(sinCeros(r.texto))
+    : horas.some((h) => String(r.texto).startsWith(h))));
+  if (!buenas.length) return 0;
+  await db.collection('dataset_cifras').doc(viajeId).set({
+    muestras: buenas.slice(0, 12).map((r) => ({ tipo: r.tipo, etiqueta: r.texto, png: r.png })),
+    variante: primera.variante || null,
+    creado: admin.firestore.FieldValue.serverTimestamp(),
+  });
+  return buenas.length;
+}
 
-  const cuenta = { aprobado: 0, rechazado: 0, revision: 0, error: 0 };
+/** Horas sin reconstruir tras las que se reconstruye aunque no pase nada. */
+const MINUTOS_GUARDIA = 180;
 
-  // Lo gastado hoy antes de empezar. Decide si esta pasada va en modo degradado.
-  const cuotaAlEmpezar = SIMULAR ? { lecturas: 0, escrituras: 0 } : await leerCuota();
-  const degradado = cuota.nivel(cuotaAlEmpezar).nivel === 'degradado';
-
-  // En simulacion NO se dan mas pasadas: como no se escribe el veredicto, los
-  // viajes siguen pendientes y la siguiente pasada volveria a analizar los
-  // mismos, en bucle, hasta agotar la ventana.
-  // En degradado tampoco: vigilar la cola en vacio cada 30 s gastaria justo lo
-  // que queda de cuota, y la siguiente ejecucion ya mira una vez.
-  const daVueltas = VENTANA_MS > 0 && !SIMULAR && !SOLO_UNO && !degradado;
-  const hasta = Date.now() + VENTANA_MS;
-  let pasadas = 0;
-
-  for (;;) {
-    pasadas++;
-    const habia = await procesarCola(cuenta);
-
-    if (!daVueltas || Date.now() >= hasta) break;
-
-    // Si la cola venia llena pueden quedar viajes por encima del tope de la
-    // tanda: se sigue sin esperar. Si venia a medias, se duerme hasta la
-    // siguiente pasada.
-    if (habia >= MAX_POR_TANDA) continue;
-    await esperar(Math.min(ESPERA_MS, Math.max(0, hasta - Date.now())));
+async function ponerAlDiaAgregados({ cuenta, cuotaAlEmpezar, degradado, aprobadosAntes = 0, rechazadosAntes = 0 }) {
+  try {
+    await ponerAlDiaAgregadosSinCapturar({ cuenta, cuotaAlEmpezar, degradado, aprobadosAntes, rechazadosAntes });
+  } catch (error) {
+    console.warn('No se han podido poner al dia los agregados:', error.message);
+    // Que no se pierda al morir el proceso: la siguiente ejecucion lo recoge.
+    await agregados.apuntarPendientes(rutasTocadas, estacionesTocadas, pilotosTocados, viajesTerritorio)
+      .catch((e) => console.warn('No se ha podido apuntar lo pendiente:', e.message));
   }
+}
 
-  if (pasadas > 1) console.log(`\n${pasadas} pasadas a la cola en esta ejecucion.`);
-
-  await prepararDia();
-  await aplicarDecisionesManuales();
-  await caducarCapturasRechazadas();
-  await procesarBajas();
-  await procesarBorrados();
-  await mantenerClanes();
-  await procesarInvitaciones();
-  await resolverDenuncias();
-  await darBienvenidas();
-  await enviarCorreosPedidos();
-  await procesarValoraciones();
-  await venderEnLaTienda();
-  await resolverCanjes();
-  // Despues de las bienvenidas a proposito: si una acaba de fallar y se ha
-  // encolado, el primer reintento es dentro de un minuto, o sea en la pasada
-  // siguiente. Ponerlo antes no adelantaria nada y haria una lectura de mas.
-  await reenviarCorreos();
-  await trabajoDiario();
-
+async function ponerAlDiaAgregadosSinCapturar({ cuenta, cuotaAlEmpezar, degradado, aprobadosAntes, rechazadosAntes }) {
+  const aprobadosNuevos = cuenta.aprobado - aprobadosAntes;
   // Los agregados se reconstruyen UNA VEZ al final, no por viaje: es la
   // operacion mas cara que hace el worker (#36).
   //
@@ -3105,7 +3407,7 @@ async function main() {
   // Las decisiones manuales tambien mueven rutas y estaciones sin pasar por la
   // cola: sin contarlas aqui, una pasada que solo aplicara decisiones del panel
   // no las rehacia ni las apuntaba, y se perdian al morir el proceso.
-  const huboMovimiento = cuenta.aprobado > 0 || cuenta.rechazado > 0
+  const huboMovimiento = aprobadosNuevos > 0 || cuenta.rechazado - rechazadosAntes > 0
     || rutasTocadas.size > 0 || estacionesTocadas.size > 0;
 
   // Reconstruir los agregados lee las CUATRO colecciones enteras: es la
@@ -3122,26 +3424,34 @@ async function main() {
   const minutosAgregados = agregados.minutosEntreReconstrucciones(
     cuota.nivel(cuotaAlEmpezar), cuota.estimar(cuotaAlEmpezar), cuota.LIMITES.LECTURAS,
     cuota.UMBRALES.ATENCION);
-  const rehacerAgregados = huboMovimiento
+  const aprieta = minutosAgregados > agregados.MINUTOS_ENTRE_RECONSTRUCCIONES;
+  // Las decisiones del panel no pasan por `cuenta`, pero mueven rutas: cuentan
+  // como aprobados para esto.
+  // Alguien ha entrado o salido de un clan: su ficha (nombres) y el territorio
+  // que trae se rehacen ya, aunque nadie suba un viaje. Una lectura.
+  const clanesCambiados = !SIMULAR && !degradado
+    && await puntuacion.hayClanesPendientes().catch(() => false);
+  const urgente = aprobadosNuevos > 0 || rutasTocadas.size > 0 || clanesCambiados;
+  const minutos = urgente
+    ? (aprieta ? agregados.MINUTOS_ENTRE_RECONSTRUCCIONES : 0)
+    : minutosAgregados;
+
+  // Sin movimiento propio, lo apuntado por ejecuciones anteriores. Una lectura,
+  // y solo cuando no hay nada que hacer de todos modos.
+  const quedaPendiente = !huboMovimiento && !SIMULAR && !degradado
+    && await agregados.hayPendientes().catch(() => false);
+
+  // Guardia: si en tres horas no se ha reconstruido nada, se reconstruye igual.
+  // Lo que cambia sin pasar por un viaje (un clan de antes de las marcas, un
+  // nombre, la ficha de un clan) no se queda viejo toda la noche. Una lectura,
+  // y como mucho ocho reconstrucciones al dia sin movimiento.
+  const deGuardia = !huboMovimiento && !quedaPendiente && !clanesCambiados && !SIMULAR && !degradado
+    && await agregados.tocaReconstruir(Date.now(), MINUTOS_GUARDIA).catch(() => false);
+  const rehacerAgregados = (huboMovimiento || quedaPendiente || clanesCambiados || deGuardia)
     && !SIMULAR
-    && await agregados.tocaReconstruir(Date.now(), minutosAgregados).catch(() => true);
+    && (minutos === 0 || deGuardia || await agregados.tocaReconstruir(Date.now(), minutos).catch(() => true));
 
-  // Modo degradado (#38): por encima del 95% de la cuota se deja de hacer lo
-  // que mas lee. La clasificacion se queda con los datos de la ultima
-  // reconstruccion — unos minutos vieja — en vez de que la web deje de
-  // funcionar entera hasta medianoche. Los viajes se siguen verificando: eso es
-  // lo que la gente esta esperando.
-  if (degradado) {
-    console.log('::warning::Cuota por encima del 95%: se omiten agregados, metricas y dominio.');
-  }
-
-  const resumirMetricas = !SIMULAR && !degradado && await metricas.tocaResumir().catch(() => false);
   const rehacerPesado = !SIMULAR && !degradado;
-
-  // Ninguna de las tres cosas de abajo lee ya una coleccion entera: el dominio
-  // pide los viajes de las rutas que tocan sus estaciones, los agregados los de
-  // las rutas movidas, y el resumen de metricas no pide viajes en absoluto. Por
-  // eso ya no hay una carga compartida que repartir entre ellas (#34).
 
   if (rehacerPesado && rehacerAgregados) {
     // Lo de esta pasada MAS lo que quedo apuntado de las pasadas que el
@@ -3195,6 +3505,81 @@ async function main() {
     pilotosTocados.clear();
     viajesTerritorio.clear();
   }
+}
+
+async function main() {
+  console.log(SIMULAR ? '=== SIMULACION: no se escribe nada ===' : '=== Worker de verificacion ===');
+
+  const cuenta = { aprobado: 0, rechazado: 0, revision: 0, error: 0 };
+
+  // Lo gastado hoy antes de empezar. Decide si esta pasada va en modo degradado.
+  const cuotaAlEmpezar = SIMULAR ? { lecturas: 0, escrituras: 0 } : await leerCuota();
+  const degradado = cuota.nivel(cuotaAlEmpezar).nivel === 'degradado';
+
+  // En simulacion NO se dan mas pasadas: como no se escribe el veredicto, los
+  // viajes siguen pendientes y la siguiente pasada volveria a analizar los
+  // mismos, en bucle, hasta agotar la ventana.
+  // En degradado tampoco: vigilar la cola en vacio cada 30 s gastaria justo lo
+  // que queda de cuota, y la siguiente ejecucion ya mira una vez.
+  const daVueltas = VENTANA_MS > 0 && !SIMULAR && !SOLO_UNO && !degradado;
+  const hasta = Date.now() + VENTANA_MS;
+  let pasadas = 0;
+  let aprobadosAntes = 0;
+  let rechazadosAntes = 0;
+
+  for (;;) {
+    pasadas++;
+    const habia = await procesarCola(cuenta);
+
+    // Lo aprobado en esta pasada entra en la clasificacion ya, no al acabar
+    // la ejecucion (`ponerAlDiaAgregados`).
+    if (cuenta.aprobado > aprobadosAntes && !degradado) {
+      await ponerAlDiaAgregados({ cuenta, cuotaAlEmpezar, degradado, aprobadosAntes, rechazadosAntes });
+      aprobadosAntes = cuenta.aprobado;
+      rechazadosAntes = cuenta.rechazado;
+    }
+
+    if (!daVueltas || Date.now() >= hasta) break;
+
+    // Si la cola venia llena pueden quedar viajes por encima del tope de la
+    // tanda: se sigue sin esperar. Si venia a medias, se duerme hasta la
+    // siguiente pasada.
+    if (habia >= MAX_POR_TANDA) continue;
+    await esperar(Math.min(ESPERA_MS, Math.max(0, hasta - Date.now())));
+  }
+
+  if (pasadas > 1) console.log(`\n${pasadas} pasadas a la cola en esta ejecucion.`);
+
+  await prepararDia();
+  await aplicarDecisionesManuales();
+  await caducarCapturasRechazadas();
+  await procesarBajas();
+  await procesarBorrados();
+  await mantenerClanes();
+  await procesarInvitaciones();
+  await resolverDenuncias();
+  await darBienvenidas();
+  await enviarCorreosPedidos();
+  await procesarValoraciones();
+  await venderEnLaTienda();
+  await resolverCanjes();
+  // Despues de las bienvenidas a proposito: si una acaba de fallar y se ha
+  // encolado, el primer reintento es dentro de un minuto, o sea en la pasada
+  // siguiente. Ponerlo antes no adelantaria nada y haria una lectura de mas.
+  await reenviarCorreos();
+  await trabajoDiario();
+
+  // Modo degradado (#38): por encima del 95% de la cuota se deja de hacer lo
+  // que mas lee. La clasificacion se queda con los datos de la ultima
+  // reconstruccion — unos minutos vieja — en vez de que la web deje de
+  // funcionar entera hasta medianoche. Los viajes se siguen verificando: eso es
+  // lo que la gente esta esperando.
+  if (degradado) {
+    console.log('::warning::Cuota por encima del 95%: se omiten agregados, metricas y dominio.');
+  }
+
+  const resumirMetricas = !SIMULAR && !degradado && await metricas.tocaResumir().catch(() => false);
+  await ponerAlDiaAgregados({ cuenta, cuotaAlEmpezar, degradado, aprobadosAntes, rechazadosAntes });
 
   // Metricas, en dos mitades con coste MUY distinto.
   //
@@ -3222,6 +3607,7 @@ async function main() {
   if (!SIMULAR && !degradado) {
     try {
       const sesiones = await metricas.agregarSesiones();
+      await metricas.agregarActividad().catch((error) => console.warn('Actividad no resumida:', error.message));
       console.log(`Metricas: ${sesiones.sesiones || 0} sesiones agregadas, `
         + `${sesiones.podados || 0} podadas.`);
     } catch (error) {

@@ -148,6 +148,10 @@ const MOTIVOS = {
     texto: 'El tiempo que has escrito no es el que aparece en la captura.',
     queHacer: 'Copia el tiempo tal cual lo da la app.',
   },
+  tiempo_inventado: {
+    texto: 'El tiempo que has escrito es bastante mas rapido que el que marca la captura de este trayecto.',
+    queHacer: 'Sube el trayecto con el tiempo tal cual lo da la app de BiciMAD.',
+  },
   tiempo_desviado: {
     texto: 'El tiempo que has escrito y el de la captura no coinciden.',
     queHacer: 'Copia el tiempo tal cual lo da la app.',
@@ -258,8 +262,12 @@ const MOTIVOS = {
     texto: 'Solo se pueden reclamar trayectos del ultimo mes.',
     queHacer: 'Si es mas antiguo, ya no entra en la clasificacion.',
   },
+  viaje_antes_del_inicio: {
+    texto: 'La competición empezó de cero con el estreno: los trayectos de antes ya no entran.',
+    queHacer: 'Sube los que hagas a partir del estreno.',
+  },
   cupo_diario: {
-    texto: 'Ya has subido seis trayectos hoy: los tres que puntúan y tres más sin puntos. Es el máximo de un día.',
+    texto: 'Ya has subido seis trayectos hoy que cuentan: los tres que puntúan y tres más sin puntos. Es el máximo de un día.',
     queHacer: 'Mañana vuelves a tener tres que puntúan.',
   },
 
@@ -368,3 +376,26 @@ export function impugnable(viaje, ahora = Date.now()) {
 
 /** Los codigos con texto propio. Lo usa el test que los ata al motor. */
 export const CODIGOS_CON_TEXTO = Object.keys(MOTIVOS);
+
+/** Lo que tarda como mucho el worker en sumar los puntos tras aprobar. */
+const PLAZO_PUNTOS_MS = 15 * 60 * 1000;
+
+/**
+ * ¿Esta aprobado pero aun sin sus puntos?
+ *
+ * El worker aprueba en una escritura y suma los puntos en otra (`premiar`),
+ * unos segundos despues. Quien lee entre las dos ve `aprobado` sin `puntos`, y
+ * eso no es un viaje de cero puntos: es un viaje a medio escribir.
+ *
+ * Solo cuenta si se acaba de revisar: los viajes migrados de la v1 no llevan
+ * puntos y no van a llevarlos nunca.
+ *
+ * @param {object} viaje  documento de `tiempos_viaje`
+ * @param {number} [ahora]
+ */
+export function puntosPendientes(viaje, ahora = Date.now()) {
+  if (viaje?.estado !== 'aprobado' || viaje.verificado !== true) return false;
+  if (viaje.premiado === true || typeof viaje.puntos === 'number') return false;
+  const revisado = viaje.revisadoEn?.toMillis?.();
+  return typeof revisado === 'number' && ahora - revisado < PLAZO_PUNTOS_MS;
+}

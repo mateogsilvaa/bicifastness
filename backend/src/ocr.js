@@ -34,6 +34,7 @@
 const fs = require('fs');
 const path = require('path');
 const normalizar = require('./normalizar');
+const lectorCifras = require('./lector-cifras');
 
 // tesseract.js trae binarios y datos de idioma. Si el entorno no lo tiene, el
 // pipeline sigue en pie: sin lectura, todo va a revision manual.
@@ -230,24 +231,77 @@ function extraerHoras(texto) {
  * Numeros de estacion. En la app el formato es "Numero - Nombre (Numero)", que
  * ya venia contemplado en el prompt de la IA y sigue siendo cierto.
  */
+// El catalogo de estaciones, para corregir un numero mal leido con el nombre
+// que lo acompaña. Opcional: sin el, se devuelve lo leido tal cual.
+let CATALOGO = null;
+function catalogo() {
+  if (CATALOGO === null) {
+    try { CATALOGO = require('../lib/estaciones.json'); } catch { CATALOGO = {}; }
+  }
+  return CATALOGO;
+}
+const plano = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9ñ]+/g, ' ').trim();
+const nombreDeEstacion = (n) => {
+  const c = catalogo();
+  return (c[n] || c[String(n).padStart(3, '0')] || c[String(n).replace(/^0+/, '')] || {}).nombre || '';
+};
+/**
+ * ¿Lo leido junto al numero ("Metro Arganzuela -") es el nombre de esa estacion?
+ *
+ * La app corta los nombres largos ("Ciudad Universitaria - Fac. de Bi..."), y
+ * lo que distingue la 260 (Fac. de Biologia) de la 261 (Facultad Derecho) es
+ * justo ese trozo final. Por eso la ultima palabra, si es corta, cuenta como el
+ * principio de una palabra del nombre.
+ */
+function nombreEncaja(leido, nombre) {
+  const fichas = plano(leido).split(' ').filter((p) => p && !/\d/.test(p));
+  const palabras = fichas.filter((p) => p.length >= 4);
+  if (!palabras.length || !nombre) return null;
+  const completo = plano(nombre);
+  if (!palabras.every((p) => completo.includes(p))) return false;
+  const ultima = fichas[fichas.length - 1];
+  if (ultima.length >= 2 && ultima.length < 4 && !completo.split(' ').some((p) => p.startsWith(ultima))) return false;
+  return true;
+}
+
+/**
+ * El OCR confunde a veces una cifra (un 8 leido como 3: "263" por "268"). Si el
+ * nombre que acompaña al numero NO es el de esa estacion pero si el de otra
+ * cuyo numero solo cambia en una cifra, el numero bueno es ese. Si el nombre
+ * no se lee o encaja con lo leido, no se toca nada.
+ */
+function corregirConNombre(numero, nombreLeido) {
+  if (nombreEncaja(nombreLeido, nombreDeEstacion(numero)) !== false) return numero;
+  const n = String(numero).replace(/^0+/, '');
+  const candidatas = Object.keys(catalogo())
+    .map((k) => k.replace(/^0+/, ''))
+    .filter((k) => k.length === n.length && [...k].filter((c, i) => c !== n[i]).length === 1)
+    .filter((k) => nombreEncaja(nombreLeido, nombreDeEstacion(k)));
+  return candidatas.length === 1 ? candidatas[0] : numero;
+}
+
 function extraerEstaciones(texto) {
   texto = corregirCifras(texto);
   // Solo el "(124)" que cierra "124 - Nombre (124)": un parentesis suelto (el
   // icono del reloj leido como "(5)") no es una estacion.
-  const conParentesis = [...texto.matchAll(/-[^\n()]*?\S\s*\(?(\d{1,3}[a-zA-Z]?)\)/g)].map((m) => m[1]);
+  // Con el nombre que lleva delante: si no es el de ese numero y si el de otro
+  // que cambia en una cifra (260 leido como 261), manda el nombre.
+  const conParentesis = [...texto.matchAll(/-([^\n()]*?\S)\s*\(?(\d{1,3}[a-zA-Z]?)\)/g)]
+    .map((m) => corregirConNombre(m[2], m[1]));
   if (conParentesis.length >= 2) return conParentesis;
 
   // Respaldo: numero al principio de linea seguido de guion.
   // El punto azul de delante sale como "9", "O", "Q" o "€" ("9 110 - Moncloa"),
   // y una fecha "17-04-2026" no es la estacion 17.
-  const alPrincipio = [...texto.matchAll(/^\s*(?:[^\w\s]\s*|[A-Za-z0-9]\s+)?(\d{1,3})\s*[-–]\s*(?!\d{1,2}\s*[-–/.]\s*\d)\S/gm)].map((m) => m[1]);
+  const alPrincipio = [...texto.matchAll(/^\s*(?:[^\w\s]\s*|[A-Za-z0-9]\s+)?(\d{1,3})\s*[-–]\s*(?!\d{1,2}\s*[-–/.]\s*\d)(\S[^\n]*)/gm)]
+    .map((m) => corregirConNombre(m[1], m[2]));
   // Una linea sola con su "(124)": la lectura por lineas de extraerTrayectos.
   if (alPrincipio.length) return alPrincipio;
   if (conParentesis.length) return conParentesis;
   // Nombre cortado por la app ("176 - Plaza de la Beata María Ana de Jesús (17..."):
   // numero, guion y nombre, en una linea sin mas numeros de estacion.
   const cortada = String(texto).match(/(?:^|\s)(\d{1,3})\s*[-–]\s*[A-Za-zÁÉÍÓÚÑáéíóúñ][^\n]*\(\d{0,3}\.{2,}/);
-  return cortada ? [cortada[1]] : [];
+  return cortada ? [corregirConNombre(cortada[1], cortada[0].replace(/^\s*\d{1,3}\s*[-–]/, ''))] : [];
 }
 
 /**
@@ -353,6 +407,11 @@ function tiempoDeBarra(texto) {
   const m = t.match(/(\d{1,3})\s*m\.?\s*(\d{1,2})\s*s/);
   if (!m || Number(m[2]) > 59) return null;
   return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** El texto de una barra sin espacios y con sus letras dudosas como cifras. */
+function cifrasDeBarra(texto) {
+  return String(texto || '').replace(/\s+/g, '').replace(/[lI|]/g, '1').replace(/[oO]/g, '0');
 }
 
 /**
@@ -605,6 +664,36 @@ function extraerTrayectos(texto) {
  * primer trayecto que se lea. Si ninguno encaja se devuelve el primero, y
  * entonces la señal salta con razon.
  */
+/**
+ * El texto de la captura, linea a linea DE ARRIBA ABAJO segun su posicion.
+ *
+ * `data.text` de tesseract va en el orden en que trocea los bloques, y a veces
+ * pone una linea de mas abajo antes que otra de mas arriba: en una tarjeta del
+ * historial salia "277 - Virgen del Puerto" antes que "177 - Metro Legazpi" y
+ * el trayecto se leia AL REVES (y la web rellenaba la ruta invertida). Aqui se
+ * ordenan las lineas por su altura y se juntan las que estan a la misma.
+ * Gemela de `textoPorAltura` en assets/js/extraccion.js.
+ */
+function textoPorAltura(data) {
+  const lineas = (data?.blocks || []).flatMap((b) => (b.paragraphs || []).flatMap((pa) => pa.lines || []))
+    .filter((l) => l?.bbox && String(l.text || '').trim())
+    // Fuera los trocitos de la linea punteada de la tarjeta ("|!", "I", "[)"):
+    // pegados a la estacion de su altura, la estropeaban.
+    .filter((l) => (String(l.text).match(/[A-Za-z0-9]/g) || []).length >= 2);
+  if (!lineas.length) return String(data?.text || '');
+  const ordenadas = lineas
+    .map((l) => ({ texto: String(l.text).trim(), y0: l.bbox.y0, y1: l.bbox.y1, x0: l.bbox.x0 }))
+    .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+  const filas = [];
+  for (const l of ordenadas) {
+    const fila = filas[filas.length - 1];
+    const alto = Math.max(1, l.y1 - l.y0);
+    if (fila && Math.abs(l.y0 - fila.y0) < alto * 0.5) fila.partes.push(l);
+    else filas.push({ y0: l.y0, partes: [l] });
+  }
+  return filas.map((f) => f.partes.sort((a, b) => a.x0 - b.x0).map((p) => p.texto).join(' ')).join('\n');
+}
+
 function elegirTrayecto(lectura, ruta, { tiempoSegundos = null, fecha = '' } = {}) {
   const trayectos = (lectura && lectura.trayectos) || [];
   if (trayectos.length <= 1) return lectura;
@@ -620,7 +709,18 @@ function elegirTrayecto(lectura, ruta, { tiempoSegundos = null, fecha = '' } = {
   const coste = (t) => (fecha && t.fecha && t.fecha !== fecha ? 1e6 : 0)
     + (Number.isFinite(tiempoSegundos) && Number.isFinite(t.segundosDuracion) ? Math.abs(t.segundosDuracion - tiempoSegundos) : 0);
   const encaja = deLaRuta.sort((x, y) => coste(x) - coste(y))[0];
-  return { ...lectura, ...(encaja || trayectos[0]) };
+  if (encaja) return { ...lectura, ...encaja };
+  // Ninguno es exactamente la ruta: el que MAS se le parece (una estacion
+  // bien, la otra con una cifra mal leida, la misma duracion), no el primero.
+  // Antes se cogia el primero, y un 8 leido como 3 en el viaje bueno hacia que
+  // se comparara lo declarado con OTRO viaje de la captura.
+  const unaCifra = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length <= 1;
+  const parecido = (t) => {
+    const o = sinCeros(t.origen); const d = sinCeros(t.destino);
+    const estaciones = (o === origen ? 0 : unaCifra(o, origen) ? 200 : 2000) + (d === destino ? 0 : unaCifra(d, destino) ? 200 : 2000);
+    return estaciones + coste(t);
+  };
+  return { ...lectura, ...[...trayectos].sort((x, y) => parecido(x) - parecido(y))[0] };
 }
 
 /**
@@ -686,6 +786,85 @@ async function cerrar() {
  * Devuelve la misma forma que devolvia la auditoria con IA, para que el motor
  * de decision no tenga que distinguir de donde viene la lectura.
  */
+/**
+ * Relee con lupa las cifras que deciden el viaje: el numero de cada estacion
+ * ("393" de "393 - Manuel Noya") y cada hora ("16:23:14"). Cada una se recorta
+ * de la captura por la caja que ya dio la primera lectura, se amplia y se lee
+ * como UNA palabra con solo `0-9` (o `0-9:`). Es la tarea facil en vez de la
+ * dificil: diez glifos en un recorte, no una pagina entera.
+ *
+ * Cambia el texto de esa palabra en `data` solo si la relectura tiene la forma
+ * esperada. Nunca lanza.
+ */
+async function afinarCifras(worker, imagen, data, recortes = []) {
+  let sharp;
+  try { sharp = require('sharp'); } catch { return 0; }
+  const palabras = [];
+  for (const b of data.blocks || []) for (const pa of b.paragraphs || []) for (const l of pa.lines || []) {
+    const ws = (l.words || []).filter((w) => w?.bbox);
+    const iEst = ws.findIndex((w) => /\d/.test(w.text));
+    // La estacion: la primera palabra con cifras de una linea "NNN - Nombre".
+    if (iEst >= 0 && /^\W{0,3}\d{1,3}[A-Z]?\W{0,2}$/.test(ws[iEst].text) && /[-–]/.test(l.text)) {
+      palabras.push({ w: ws[iEst], tipo: 'estacion' });
+    }
+    for (const w of ws) if (/\d{1,2}[:.]\d{2}[:.]\d{2}/.test(w.text)) palabras.push({ w, tipo: 'hora' });
+  }
+  if (!palabras.length) return 0;
+  const meta = await sharp(imagen).metadata();
+  let cambiadas = 0;
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: '8', tessedit_char_whitelist: '0123456789:' });
+    for (const { w, tipo } of palabras.slice(0, 12)) {
+      const { x0, y0, x1, y1 } = w.bbox;
+      const m = Math.round((y1 - y0) * 0.35);
+      const left = Math.max(0, x0 - m);
+      const top = Math.max(0, y0 - m);
+      const width = Math.min((meta.width || x1) - left, x1 - x0 + 2 * m);
+      const height = Math.min((meta.height || y1) - top, y1 - y0 + 2 * m);
+      if (width < 4 || height < 4) continue;
+      const recorte = await sharp(imagen).extract({ left, top, width, height })
+        .resize({ height: Math.max(64, height * 3) }).greyscale().normalise().png().toBuffer();
+      const { data: d } = await worker.recognize(recorte);
+      // El 0 y el 1 los decide la forma del glifo, no lo que diga tesseract.
+      let leido = await lectorCifras.afinarCeroUno(recorte, String(d.text || '').replace(/\s+/g, ''));
+      // Con el clasificador propio entrenado (src/lector-cifras.js), manda el.
+      const propio = await lectorCifras.leerRecorte(recorte).catch(() => null);
+      if (propio && (tipo === 'estacion' ? /^\d{1,3}$/.test(propio) : /^\d{2}:\d{2}:\d{2}$/.test(propio))) leido = propio;
+      // El recorte, pequeño y en gris, para el conjunto de entrenamiento de
+      // cifras (lo guarda el worker solo si el viaje se aprueba y lo confirma).
+      const muestra = await sharp(recorte).resize({ height: 32 }).png().toBuffer().catch(() => null);
+      if (muestra && muestra.length < 6000) recortes.push({ tipo, texto: leido, png: muestra.toString('base64') });
+      if (tipo === 'estacion' && /^\d{1,3}$/.test(leido)) {
+        const actual = (String(w.text).match(/\d{1,3}/) || [''])[0];
+        if (actual !== leido) { w.text = String(w.text).replace(/\d{1,3}/, leido); cambiadas++; }
+      } else if (tipo === 'hora' && /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(leido)) {
+        const actual = (String(w.text).match(/\d{1,2}[:.]\d{2}[:.]\d{2}/) || [''])[0];
+        if (actual !== leido) { w.text = String(w.text).replace(/\d{1,2}[:.]\d{2}[:.]\d{2}/, leido); cambiadas++; }
+      }
+    }
+  } catch {
+    // Si la lupa falla, se queda la primera lectura tal cual.
+  }
+  // El texto de cada linea, rehecho con sus palabras (afinadas o no).
+  if (cambiadas) {
+    for (const b of data.blocks || []) for (const pa of b.paragraphs || []) for (const l of pa.lines || []) {
+      if ((l.words || []).length) l.text = l.words.map((w) => w.text).join(' ');
+    }
+  }
+  return cambiadas;
+}
+
+/** El texto de una palabra, con sus 0 y 1 repasados en su recorte. Nunca lanza. */
+async function cifrasDeCaja(imagen, { x0, y0, x1, y1 }, texto) {
+  try {
+    const recorte = await require('sharp')(imagen)
+      .extract({ left: x0, top: y0, width: x1 - x0, height: y1 - y0 }).png().toBuffer();
+    return await lectorCifras.afinarCeroUno(recorte, texto);
+  } catch {
+    return texto;
+  }
+}
+
 async function leerCaptura({ buffer }) {
   if (!Tesseract) {
     return { disponible: false, error: 'OCR no disponible en este entorno.' };
@@ -720,7 +899,15 @@ async function leerCaptura({ buffer }) {
       return { disponible: false, error: `El OCR ha fallado: ${fallo}` };
     }
 
-    const texto = String(data.text || '');
+    // La lupa sobre estaciones y horas (devuelve los parametros como estaban).
+    const recortesCifras = [];
+    try {
+      await afinarCifras(worker, preparada.buffer, data, recortesCifras);
+    } finally {
+      await worker.setParameters({ tessedit_pageseg_mode: SEGMENTACION, tessedit_char_whitelist: '' });
+    }
+
+    const texto = textoPorAltura(data);
     const plano = texto.toLowerCase();
 
     // Pasadas de solo numeros, con el mismo motor: el tiempo de cada barra azul
@@ -734,13 +921,14 @@ async function leerCaptura({ buffer }) {
       await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789msIl|oO.: ' });
       for (const recorte of await normalizar.recortesDeFranjas(preparada.buffer, preparada.franjas, preparada.ancho)) {
         const { data: d } = await worker.recognize(recorte.buffer);
-        const segundos = tiempoDeBarra(d.text);
+        const segundos = tiempoDeBarra(await lectorCifras.afinarCeroUno(recorte.buffer, cifrasDeBarra(d.text)));
         if (segundos) tiempos.push({ segundos, y: recorte.y });
       }
       await worker.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '0123456789' });
       const { data: n } = await worker.recognize(preparada.buffer, {}, { text: true, blocks: true });
       for (const palabra of (n.blocks || []).flatMap((b) => b.paragraphs.flatMap((pa) => pa.lines.flatMap((l) => l.words)))) {
-        const bici = biciDeNumero(palabra.text);
+        if (!biciDeNumero(palabra.text)) continue;
+        const bici = biciDeNumero(await cifrasDeCaja(preparada.buffer, palabra.bbox, palabra.text));
         if (bici) bicisLeidas.push({ bici, y: palabra.bbox.y0 });
       }
     } finally {
@@ -779,6 +967,7 @@ async function leerCaptura({ buffer }) {
       fecha: extraerFechas(texto)[0]?.fecha || '',
       relojBarra: extraerRelojBarra(texto),
       texto,
+      recortesCifras,
     });
   } catch (err) {
     // Tesseract rechaza con una cadena suelta, no con un Error, asi que
@@ -816,6 +1005,24 @@ async function leerCaptura({ buffer }) {
  * simplemente no opina.
  */
 async function releerCaptura({ buffer }) {
+  return releerCon({ buffer });
+}
+
+/**
+ * Preparaciones extra para cuando la lectura no cuadra con lo declarado
+ * (`verificacion.mejorLectura`). Cada una trocea los caracteres de otra forma:
+ * mas grande sin umbral (digitos finos de Android), umbral mas bajo y mas alto
+ * (texto gris claro, fondos con brillo) y en negativo (modo oscuro).
+ */
+const PREPARACIONES_EXTRA = [
+  { escala: 2, umbral: null },
+  { escala: 1.5, umbral: 115 },
+  { escala: 1.5, umbral: 185 },
+  { escala: 1.5, umbral: 150, invertir: true },
+];
+
+/** La misma captura con otra preparacion. Nunca lanza. */
+async function releerCon({ buffer, escala = 1.5, umbral = 150, invertir = false }) {
   if (!Tesseract) return { disponible: false };
   let sharp = null;
   try {
@@ -829,22 +1036,22 @@ async function releerCaptura({ buffer }) {
     const preparada = await normalizar.preparar(buffer);
     if (!preparada) return { disponible: false };
     const meta = await sharp(preparada.buffer).metadata();
-    const otra = await sharp(preparada.buffer)
-      .resize({ width: Math.round((meta.width || 1000) * 1.5) })
-      .greyscale()
-      .threshold(150)
-      .png()
-      .toBuffer();
+    let tuberia = sharp(preparada.buffer)
+      .resize({ width: Math.round((meta.width || 1000) * escala) })
+      .greyscale();
+    if (invertir) tuberia = tuberia.negate({ alpha: false });
+    tuberia = umbral === null ? tuberia.normalise().sharpen() : tuberia.threshold(umbral);
+    const otra = await tuberia.png().toBuffer();
 
     const lector = await obtenerWorker();
     fallo = null;
     const limite = new Promise((_, rechazar) => {
       temporizador = setTimeout(() => rechazar(new Error('Tiempo de espera agotado')), TIMEOUT_MS);
     });
-    const { data } = await Promise.race([lector.recognize(otra), limite]);
+    const { data } = await Promise.race([lector.recognize(otra, {}, { text: true, blocks: true }), limite]);
     if (fallo) return { disponible: false };
 
-    const texto = String(data.text || '');
+    const texto = textoPorAltura(data);
     const horas = extraerHoras(texto);
     const estaciones = extraerEstaciones(texto);
     // Los campos sueltos, del primer trayecto troceado (como en `leerCaptura`):
@@ -870,7 +1077,11 @@ async function releerCaptura({ buffer }) {
 }
 
 module.exports = {
+  cifrasDeBarra,
   leerCaptura,
+  textoPorAltura,
+  releerCon,
+  PREPARACIONES_EXTRA,
   extraerTrayectos,
   elegirTrayecto,
   // Hay que llamarlo al terminar la tanda: el worker de tesseract se comparte y

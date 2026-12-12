@@ -319,7 +319,11 @@ function llevasHoy() {
   return r?.llevaHoy?.dia === hoy ? r.llevaHoy.trayectos || 0 : 0;
 }
 
+let preparando = false;
 async function irASubirCon(ficheros) {
+  if (preparando) return;
+  preparando = true;
+  document.body.classList.add('preparando-captura');
   const lista = Array.from(ficheros);
   try {
     const { guardarPendiente } = await import('./captura-pendiente.js');
@@ -336,6 +340,10 @@ const escribiendo = (objetivo) => objetivo instanceof HTMLElement
 
 function montarAtajosDeSubida(enSubir) {
   if (atajosMontados) return;
+  window.addEventListener('pageshow', () => {
+    preparando = false;
+    document.body.classList.remove('preparando-captura');
+  });
   atajosMontados = true;
 
   // /subir/ se ocupa de todo esto por su cuenta: ahi la imagen se lee en el acto.
@@ -435,7 +443,7 @@ function montarAtajosDeSubida(enSubir) {
  * servidor rechaza subir viajes si el consentimiento registrado no es el de la
  * version actual. Hay una prueba que comprueba que ambos valores no se separen.
  */
-export const VERSION_LEGAL = '1.4.0';
+export const VERSION_LEGAL = '1.5.0';
 
 /**
  * Si los textos legales han cambiado desde que la persona los acepto, se le pide

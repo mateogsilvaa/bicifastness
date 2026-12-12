@@ -156,7 +156,7 @@ async function ejecutar(uid, { simular = false } = {}) {
 
   // --- Pedidos de la tienda: se les quita el uid, el pedido se queda --------
   // Son el rastro de una venta (contabilidad, devoluciones), igual que en
-  // Stripe y en la imprenta. Lo que les ataba a la persona es el uid.
+  // Polar y en la imprenta. Lo que les ataba a la persona es el uid.
   const pedidos = await db().collection('pedidos_tienda').where('uid', '==', uid).get();
   resumen.pedidosTienda = pedidos.size;
   if (!simular) {
@@ -233,6 +233,19 @@ async function ejecutar(uid, { simular = false } = {}) {
     // enlace que canjeo, quien fue. El enlace sigue GASTADO —si no, volveria a
     // valer para otra persona— pero sin nombre ni uid.
     await db().doc(`canjes_recompensa/${uid}`).delete();
+    // Lo que quedo archivado de antes del reinicio (scripts/borrar-viajes-y-clanes.js).
+    const archivados = await db().collection('archivo_reinicio').where('uid', '==', uid).get();
+    for (const doc of archivados.docs) await doc.ref.delete();
+    // Su actividad en la web (metricas por usuario): el detalle del dia y su
+    // uid en los resumenes diarios.
+    const actividad = await db().collection('actividad').where('uid', '==', uid).get();
+    for (const doc of actividad.docs) await doc.ref.delete();
+    const resumenes = await db().collection('metricas').where('usuarios.uids', 'array-contains', uid).get();
+    for (const doc of resumenes.docs) await doc.ref.update({ 'usuarios.uids': admin.firestore.FieldValue.arrayRemove(uid) });
+    // Su peticion del premio de pegatina.
+    await db().doc(`premios_qr/${uid}`).delete();
+    // Su canje de gemas (lleva su uid como id).
+    await db().doc(`canjes_gemas/${uid}`).delete();
     const canjeados = await db().collection('recompensas_codigos').where('usadoPor', '==', uid).get();
     for (const doc of canjeados.docs) {
       await doc.ref.update({
@@ -272,6 +285,7 @@ async function ejecutar(uid, { simular = false } = {}) {
         // acabaria buscando a alguien que ya no existe.
         oficiales: admin.firestore.FieldValue.arrayRemove(uid),
         numMiembros: admin.firestore.FieldValue.increment(-1),
+        plantillaPendiente: true,
       }).catch(() => {});   // el clan puede haberse disuelto
     }
 

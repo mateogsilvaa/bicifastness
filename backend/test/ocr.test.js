@@ -442,3 +442,128 @@ test('ninguna bici empieza por 0', () => {
   assert.strictEqual(ocr.biciDeNumero('0087'), '');
   assert.strictEqual(ocr.biciDeNumero('10087'), '10087');
 });
+
+test('un numero de estacion con una cifra mal leida se corrige con su nombre', () => {
+  // Caso real del estreno: un 8 leido como 3 ("263" por "268").
+  assert.deepStrictEqual(ocr.extraerEstaciones('e 263 - Metro Arganzuela -'), ['268']);
+  // Si el nombre encaja con lo leido, o no se lee, no se toca.
+  assert.deepStrictEqual(ocr.extraerEstaciones('164 - Paseo de las Delicias -'), ['164']);
+  assert.deepStrictEqual(ocr.extraerEstaciones('263 - Gran Vía de San Francisco'), ['263']);
+});
+
+test('si ningun viaje es exactamente la ruta, se elige el que mas se parece, no el primero', () => {
+  const lectura = {
+    disponible: true,
+    trayectos: [
+      { origen: '172', destino: '268', segundosDuracion: 288, fecha: '2026-11-01' },
+      { origen: '263', destino: '164', segundosDuracion: 159, fecha: '2026-11-01' },
+    ],
+  };
+  const e = ocr.elegirTrayecto(lectura, '268-164', { tiempoSegundos: 159, fecha: '2026-11-01' });
+  assert.strictEqual(e.destino, '164');
+  assert.strictEqual(e.segundosDuracion, 159);
+});
+
+test('el texto se ordena por la altura de cada linea, no por como lo trocea tesseract', () => {
+  const { textoPorAltura, extraerTrayectos } = require('../src/ocr');
+  const linea = (text, y0, x0 = 200) => ({ text, bbox: { y0, y1: y0 + 30, x0 } });
+  // Como lo devolvio tesseract en una captura real: la llegada antes que la salida.
+  const data = {
+    text: '',
+    blocks: [
+      { paragraphs: [{ lines: [linea('03-11-2026 17:59:28', 740), linea('277 - Virgen del Puerto', 820), linea('03-11-2026 18:10:16', 875)] }] },
+      { paragraphs: [{ lines: [linea('177 - Metro Legazpi', 690, 120), linea('|!', 820, 80), linea('[)', 875, 80), linea('(5) 00:10:48 0,50 €', 975, 60)] }] },
+    ],
+  };
+  const texto = textoPorAltura(data);
+  const [t] = extraerTrayectos(texto);
+  assert.deepStrictEqual([t.origen, t.destino, t.horaSalida, t.horaLlegada], ['177', '277', '17:59', '18:10']);
+  assert.ok(!texto.includes('|!'), 'los trocitos de la linea punteada se quitan');
+});
+
+test('PaddleOCR: las lineas detectadas se ordenan por altura y se leen como el OCR', () => {
+  const { textoDeLineas, lecturaDeTexto } = require('../src/lector-paddle');
+  const caja = (x, y) => [[x, y], [x + 300, y], [x + 300, y + 30], [x, y + 30]];
+  const texto = textoDeLineas([
+    { text: '277 - Virgen del Puerto', box: caja(133, 814) },
+    { text: '177 - Metro Legazpi', box: caja(130, 682) },
+    { text: '03-11-2026 18:10:16', box: caja(134, 873) },
+    { text: '03-11-2026 17:59:28', box: caja(134, 741) },
+    { text: '00:10:48 0,50', box: caja(135, 967) },
+  ]);
+  const l = lecturaDeTexto(texto);
+  assert.deepStrictEqual([l.origen, l.destino, l.horaSalida, l.horaLlegada, l.segundosDuracion, l.fecha],
+    ['177', '277', '17:59', '18:10', 648, '2026-11-03']);
+});
+
+test('el troceo de cifras es el mismo en el worker (JS) y en el entrenamiento (Python)', async (t) => {
+  const { execFileSync } = require('child_process');
+  try { execFileSync('python3', ['-c', 'import numpy, PIL'], { stdio: 'ignore' }); } catch { t.skip('sin python3 con numpy y Pillow'); return; }
+  const sharp = require('sharp');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { segmentar } = require('../src/lector-cifras');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="140" height="32"><rect width="140" height="32" fill="#f4f4f4"/><text x="4" y="25" font-size="24" font-family="sans-serif" fill="#555">16:23:14</text></svg>';
+  const png = await sharp(Buffer.from(svg)).greyscale().png().toBuffer();
+  const { data, info } = await sharp(png).resize({ height: 32 }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const js = segmentar(Array.from(data), info.width, info.height);
+  const fichero = path.join(os.tmpdir(), `bf-gemelos-${process.pid}.txt`);
+  fs.writeFileSync(fichero, png.toString('base64'));
+  const guion = 'import importlib.util,json,sys\n'
+    + 'spec=importlib.util.spec_from_file_location("e",sys.argv[1]);e=importlib.util.module_from_spec(spec);spec.loader.exec_module(e)\n'
+    + 'print(json.dumps(e.glifos_de(open(sys.argv[2]).read())))';
+  const py = JSON.parse(execFileSync('python3', ['-c', guion, path.join(__dirname, '..', '..', 'scripts', 'entrenar-cifras.py'), fichero]).toString());
+  fs.unlinkSync(fichero);
+  assert.strictEqual(js.length, 8);
+  assert.strictEqual(py.length, js.length);
+  py.forEach((g, i) => g.forEach((v, j) => assert.ok(Math.abs(v - js[i][j]) < 1e-9)));
+});
+
+// --- 0 y 1 por la forma del glifo ------------------------------------------------
+
+async function recorteDeCifras(texto) {
+  const sharp = require('sharp');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${texto.length * 40 + 20}" height="64"><rect width="100%" height="100%" fill="#fff"/><text x="10" y="50" font-family="DejaVu Sans" font-size="48" fill="#222">${texto}</text></svg>`;
+  return sharp(Buffer.from(svg)).greyscale().png().toBuffer();
+}
+
+test('un 0 leido como 1 y un 1 leido como 0 se corrigen por la forma', async () => {
+  const { afinarCeroUno } = require('../src/lector-cifras');
+  const png = await recorteDeCifras('10:01');
+  assert.strictEqual(await afinarCeroUno(png, '01:10'), '10:01');
+  assert.strictEqual(await afinarCeroUno(png, '10:01'), '10:01');
+});
+
+test('el canal alfa de un PNG no desalinea el analisis', async () => {
+  // Con alfa, `raw` daba dos valores por pixel y "10:01" salia "00:00".
+  const sharp = require('sharp');
+  const { afinarCeroUno } = require('../src/lector-cifras');
+  const conAlfa = await sharp(await recorteDeCifras('10:01')).ensureAlpha().png().toBuffer();
+  assert.strictEqual((await sharp(conAlfa).metadata()).hasAlpha, true);
+  assert.strictEqual(await afinarCeroUno(conAlfa, '01:10'), '10:01');
+});
+
+test('solo se tocan los 0 y los 1, y solo con un glifo por caracter', async () => {
+  const { afinarCeroUno } = require('../src/lector-cifras');
+  assert.strictEqual(await afinarCeroUno(await recorteDeCifras('2468'), '2468'), '2468');
+  // Un caracter de mas: no se sabe que glifo es cada uno, asi que no se toca.
+  assert.strictEqual(await afinarCeroUno(await recorteDeCifras('101'), '0110'), '0110');
+  assert.strictEqual(await afinarCeroUno(Buffer.from('no es una imagen'), '0110'), '0110');
+});
+
+test('el navegador corrige los 0 y 1 igual que el worker', async () => {
+  const sharp = require('sharp');
+  const { corregirCeroUno } = require('../src/lector-cifras');
+  const cliente = await import(`data:text/javascript;base64,${fs.readFileSync(path.join(__dirname, '..', '..', 'assets/js/extraccion.js')).toString('base64')}`);
+  const png = await recorteDeCifras('10:01');
+  const { data, info } = await sharp(png).flatten({ background: '#ffffff' }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  assert.strictEqual(info.channels, 1);
+  for (const texto of ['01:10', '10:01', '11:11', '0110']) {
+    assert.strictEqual(cliente.corregirCeroUno(data, info.width, info.height, texto),
+      corregirCeroUno(data, info.width, info.height, texto), texto);
+  }
+  for (const texto of ['llm. 44s.', '1O m. o5s.', '']) {
+    assert.strictEqual(cliente.cifrasDeBarra(texto), ocr.cifrasDeBarra(texto), texto);
+  }
+});

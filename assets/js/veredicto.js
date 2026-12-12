@@ -16,11 +16,11 @@ import { particulas } from './movimiento.js';
 
 import { el, icono, abrirHoja, reemplazar } from '/assets/js/dom.js';
 import { nombreEstacion, formatearTiempo } from '/assets/js/ui.js';
-import { estadoDeViaje, motivoDeViaje, impugnable } from '/assets/js/motivos.js';
+import { estadoDeViaje, motivoDeViaje, impugnable, puntosPendientes } from '/assets/js/motivos.js';
 import { sinMovimiento, aparecerPorPartes, sonar } from '/assets/js/celebrar.js';
 import { diaRelativo } from '/assets/js/yo-vistas.js';
 import { impugnarViaje } from '/assets/js/acciones.js';
-import { botonCompartir, tarjetaViaje } from '/assets/js/compartir.js';
+import { botonCompartir } from '/assets/js/compartir-boton.js';
 
 const coma = (n, dec = 1) => Number(n).toFixed(dec).replace('.', ',');
 
@@ -52,35 +52,25 @@ export function filasDesglose(viaje, { racha = null } = {}) {
   if ((d.multiplicadorRuta || 1) !== 1) filas.push(['Ruta de la semana', mult(d.multiplicadorRuta)]);
   if ((d.multiplicadorTerritorio || 1) !== 1) filas.push(['Estación de tu clan', mult(d.multiplicadorTerritorio)]);
   if (d.misiones) filas.push(['Misiones completadas', `+${d.misiones}`]);
+  if (d.misionesLargas) filas.push(['Misiones de la semana o del mes', `+${d.misionesLargas}`]);
   return filas;
 }
 
-/** "17 oct 2026" de "2026-10-17". */
-function fechaLarga(dia) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dia || ''))) return '';
-  return new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
-    .format(new Date(`${dia}T12:00:00Z`)).replace('.', '');
-}
-
-/** La imagen de un trayecto verificado para compartir (assets/js/compartir.js). */
+/** Lo que necesita la hoja de compartir de un trayecto verificado (assets/js/compartir.js). */
 function compartirViaje(viaje) {
   const [a, b] = String(viaje.ruta || '').split('-');
-  const tiempo = formatearTiempo(viaje.tiempoSegundos);
   const origen = nombreEstacion(a) || a;
   const destino = nombreEstacion(b) || b;
   return {
-    svg: tarjetaViaje({
-      piloto: viaje.username,
-      tiempo,
-      origen,
-      destino,
+    tipo: 'ruta',
+    datos: {
+      origen, destino, rutaId: viaje.ruta || '',
+      segundos: Number(viaje.tiempoSegundos) || 0,
       km: (Number(viaje.distanciaMetros) || 0) / 1000,
       kmh: Number(viaje.velocidadKmh) || 0,
       puntos: viaje.fueraDeCupo ? 0 : Number(viaje.puntos) || 0,
-      fecha: fechaLarga(viaje.fechaViaje),
-    }),
-    fichero: `bicifastness-${viaje.ruta || 'trayecto'}`,
-    texto: `${tiempo} de ${origen} a ${destino} en bicifastness. ¿Me lo bajas? https://bicifastness.es`,
+    },
+    piloto: { nombre: viaje.username || '' },
   };
 }
 
@@ -150,9 +140,10 @@ function abrirPantalla(clase, hijos, etiqueta, destino = null, { atras = false }
 export function abrirVerificado(viaje, contexto = {}) {
   const total = Number(viaje.puntos) || 0;
   const sinPuntos = viaje.fueraDeCupo === true;
-  const cifra = el('span', { clase: 'veredicto-cifra', texto: sinPuntos ? '0' : '+0' });
+  const calculando = !sinPuntos && puntosPendientes(viaje);
+  const cifra = el('span', { clase: 'veredicto-cifra', texto: calculando ? '…' : sinPuntos ? '0' : '+0' });
 
-  const filas = sinPuntos ? [] : filasDesglose(viaje, { racha: contexto.racha });
+  const filas = sinPuntos || calculando ? [] : filasDesglose(viaje, { racha: contexto.racha });
   const nodosFilas = filas.map(([t, v]) => el('div', { clase: 'veredicto-fila' }, [
     el('span', { texto: t }), el('strong', { texto: v }),
   ]));
@@ -181,8 +172,9 @@ export function abrirVerificado(viaje, contexto = {}) {
           : `puntos · ${tramoDe(viaje.ruta, { corto: true })} · ${formatearTiempo(viaje.tiempoSegundos)}`,
       }),
     ]),
-    sinPuntos
-      ? el('p', { clase: 'veredicto-nota', texto: 'Era uno más de los tres que puntúan hoy. Suma a tus kilómetros, a tus estadísticas y a tu racha.' })
+    calculando ? el('p', { clase: 'veredicto-nota', texto: 'Estamos sumando tus puntos. En un momento los verás aquí y en tu historial.' }) : null,
+    sinPuntos ? el('p', { clase: 'veredicto-nota', texto: 'Era uno más de los tres que puntúan hoy. Suma a tus kilómetros, a tus estadísticas y a tu racha.' }) : null,
+    sinPuntos || calculando ? null
       : el('div', { clase: 'veredicto-desglose' }, [
         ...nodosFilas,
         el('div', { clase: 'veredicto-fila total' }, [el('strong', { texto: 'Total' }), el('strong', { texto: String(total) })]),
@@ -195,15 +187,16 @@ export function abrirVerificado(viaje, contexto = {}) {
       : null,
     el('div', { clase: 'veredicto-hueco' }),
     el('div', { clase: 'veredicto-botones' }, [
-      botonCompartir(() => compartirViaje(viaje), { clase: contexto.destino ? 'btn secundario' : 'btn grande secundario' }),
+      botonCompartir(() => compartirViaje(viaje), { texto: 'Compartir este trayecto' }),
       contexto.destino ? null : seguir,
     ]),
   ], 'Trayecto verificado', contexto.destino);
 
   aparecerPorPartes(nodosFilas);
-  if (!sinPuntos && total > 0) requestAnimationFrame(() => particulas(cifra));
-  if (contexto.destino) { contar(cifra, total); return cerrar; }
-  if (!sinPuntos) { contar(cifra, total); sonar(); }
+  const hayCuenta = !sinPuntos && !calculando;
+  if (hayCuenta && total > 0) requestAnimationFrame(() => particulas(cifra));
+  if (contexto.destino) { if (hayCuenta) contar(cifra, total); return cerrar; }
+  if (hayCuenta) { contar(cifra, total); sonar(); }
   seguir.focus();
   return cerrar;
 }

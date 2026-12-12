@@ -34,7 +34,28 @@ service cloud.firestore {
     // que solo puede escribir el Admin SDK. NO en un documento que el propio
     // usuario pueda modificar.
     function esAdmin() {
-      return autenticado() && request.auth.token.admin == true;
+      return autenticado() && request.auth.token.admin == true && segundoFactorAdmin();
+    }
+
+    // Verificacion en dos pasos de la administracion (assets/js/dos-pasos.js).
+    //
+    // Mientras `config/seguridad.adminMfa` no este encendido, el rol basta: es
+    // lo que deja entrar a activarla sin quedarse fuera. Encendido, el token
+    // tiene que llevar el segundo paso (TOTP, firmado por Firebase) y de hace
+    // menos de dos horas: el panel lo vuelve a pedir en cada entrada, y una
+    // sesion robada no sirve de admin pasado ese rato.
+    //
+    // Solo se evalua con el claim `admin` (el `&&` de arriba corta antes), asi
+    // que a nadie mas le cuesta ninguna lectura.
+    function segundoFactorAdmin() {
+      return !exists(/databases/$(database)/documents/config/seguridad)
+        || get(/databases/$(database)/documents/config/seguridad).data.get('adminMfa', false) != true
+        || segundoFactorReciente();
+    }
+
+    function segundoFactorReciente() {
+      return request.auth.token.firebase.get('sign_in_second_factor', '') == 'totp'
+        && request.auth.token.auth_time > request.time.toMillis() / 1000 - 7200;
     }
 
     // --- Web abierta o en construccion (assets/js/puerta.js) ----------------
@@ -76,6 +97,14 @@ service cloud.firestore {
     // Campos que cambian entre el documento viejo y el nuevo.
     function cambia() {
       return datos().diff(previo()).affectedKeys();
+    }
+
+    // Aviso al worker de que la plantilla de un clan ha cambiado (entra o sale
+    // alguien) y hay que rehacer su ficha publica: solo se puede ENCENDER. Lo
+    // apaga el worker, que no pasa por las reglas. Sin esto, la ficha se
+    // quedaba sin el nuevo (salia "Piloto") hasta que alguien subia un viaje.
+    function marcaPlantillaValida() {
+      return !('plantillaPendiente' in cambia()) || datos().plantillaPendiente == true;
     }
 
     // --- Freno de escritura (#62) -------------------------------------------
@@ -200,6 +229,12 @@ service cloud.firestore {
         && datos().logros.size() == 0
         && datos().clanId == null
         && datos().suspendido == false
+        // El avatar de serie es un SVG en data: (`avatarPorDefecto`), y se
+        // publica tal cual en las clasificaciones. Sin esto cabia cualquier
+        // URL —un pixel de rastreo en un servidor ajeno— o un texto de 1 MiB.
+        && datos().avatarUrl is string && datos().avatarUrl.size() <= 2000
+        && datos().avatarUrl.matches('^data:image/svg[+]xml,.*')
+        && datos().favoritas is list && datos().favoritas.size() <= 3
         && consentimientoValido()
         && puedeUsarLaWeb();
 
@@ -220,8 +255,13 @@ service cloud.firestore {
         // `avisosCorreo` es la preferencia de correo. Es un booleano suyo y
         // solo suyo: darse de baja no puede depender de que un administrador lo
         // haga por ti (RGPD).
-        && cambia().hasOnly(['favoritas', 'consentimiento', 'avisosCorreo', 'fotoMini'])
+        && cambia().hasOnly(['favoritas', 'consentimiento', 'avisosCorreo', 'fotoMini', 'tutorialVisto', 'regaloVisto'])
         && (!('favoritas' in datos()) || datos().favoritas.size() <= 3)
+        // El tutorial de la primera vez (assets/js/tutorial.js): solo se puede
+        // marcar como visto, nunca desmarcar.
+        && (!('tutorialVisto' in cambia()) || datos().tutorialVisto == true)
+        // Lo mismo con el aviso del lema regalado (assets/js/aviso-regalo.js).
+        && (!('regaloVisto' in cambia()) || datos().regaloVisto == true)
         // Solo cuando SE ESCRIBE. Es lo que hay que vigilar —que nadie meta
         // ahi lo que quiera— y ademas no deja fuera a ningun perfil viejo:
         // exigirlo siempre habria dejado sin poder tocar sus preferencias a
@@ -264,7 +304,10 @@ service cloud.firestore {
         && datos().push.keys().hasOnly(['suscripciones', 'avisos', 'ultimoAvisoRacha'])
         && (!('suscripciones' in datos().push)
             || (datos().push.suscripciones is list
-                && datos().push.suscripciones.size() <= 10));
+                && datos().push.suscripciones.size() <= 10))
+        // Las preferencias son un interruptor por tipo de aviso: pocas claves.
+        && (!('avisos' in datos().push)
+            || (datos().push.avisos is map && datos().push.avisos.size() <= 20));
 
       // El clan al que pertenece (#29).
       //
@@ -406,6 +449,9 @@ service cloud.firestore {
         && datos().tiempoSegundos <= 7200
         && datos().fechaViaje is string
         && datos().fechaViaje.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        // El reinicio: nada anterior al 1 de noviembre de 2026
+        // (LIMITES.PRIMER_DIA_VIAJES en backend/src/config.js).
+        && datos().fechaViaje >= '2026-11-01'
         && datos().creado == request.time
         // El nombre que viaja con el trayecto es el del perfil. Sin esto se
         // podia subir con el nombre de otro, y el aviso de "te han quitado el
@@ -452,9 +498,29 @@ service cloud.firestore {
       allow update: if esAdmin()
         && cambia().hasOnly([
           'estado', 'verificado', 'revisadoPor', 'revisadoEn',
-          'motivoRevision', 'recalculoPendiente'
+          'motivoRevision', 'recalculoPendiente',
+          // Repaso de lo que aprobo el lector con IA.
+          'iaRevisada',
+          // Corregir y aprobar: lo que dice de verdad la captura.
+          'ruta', 'tiempoSegundos', 'tiempoFormateado', 'fechaViaje', 'correccionAdmin'
         ])
-        && datos().estado in ['aprobado', 'rechazado', 'revision'];
+        && datos().estado in ['aprobado', 'rechazado', 'revision']
+        && (!('iaRevisada' in cambia()) || datos().iaRevisada == true)
+        && (!cambia().hasAny(['ruta', 'tiempoSegundos', 'tiempoFormateado', 'fechaViaje', 'correccionAdmin'])
+          || (datos().estado == 'aprobado'
+            && datos().correccionAdmin is map
+            && datos().correccionAdmin.keys().hasOnly(['antes', 'por', 'en'])
+            && datos().correccionAdmin.antes is map
+            && datos().correccionAdmin.antes.keys().hasOnly(['ruta', 'tiempoSegundos', 'fechaViaje'])
+            && datos().ruta is string
+            && datos().ruta.matches('^[0-9]{3}[A-Z]?-[0-9]{3}[A-Z]?$')
+            && datos().tiempoSegundos is int
+            && datos().tiempoSegundos >= 30
+            && datos().tiempoSegundos <= 7200
+            && datos().tiempoFormateado is string && datos().tiempoFormateado.size() <= 16
+            && datos().fechaViaje is string
+            && datos().fechaViaje.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+            && datos().fechaViaje >= '2026-11-01'));
 
       allow delete: if false;
     }
@@ -463,6 +529,25 @@ service cloud.firestore {
     // En el plan Spark no hay Cloud Storage, asi que la imagen viaja aqui. Vive
     // en su propia coleccion, separada del viaje, para que el ranking no arrastre
     // megas de fotos en cada lectura y para poder cerrarla del todo.
+    // El banco de casos revisados a mano: la captura, lo que vio el verificador
+    // y lo que decidio una persona, para afinarlo con casos reales. Sin uid.
+    // Solo la administracion, que es quien decide.
+    match /banco_revision/{viajeId} {
+      allow read, create, update, delete: if esAdmin();
+    }
+    // Recortes de cifras confirmadas (numero de estacion, hora) para entrenar
+    // el lector de cifras. Sin uid. Los escribe solo el worker.
+    match /dataset_cifras/{viajeId} {
+      allow read, delete: if esAdmin();
+      allow create, update: if false;
+    }
+    match /banco_capturas/{viajeId} {
+      allow read, delete: if esAdmin();
+      allow create, update: if esAdmin()
+        && datos().keys().hasOnly(['datos', 'creado'])
+        && datos().datos is string && datos().datos.size() < 750000;
+    }
+
     match /capturas/{viajeId} {
       // Ni siquiera su autor la relee: no le hace falta y asi no se puede raspar
       // la coleccion. La administracion la ve desde el panel.
@@ -553,7 +638,12 @@ service cloud.firestore {
       // El tope tambien impide que acabe todo el mundo en el mismo clan y el
       // mapa se quede sin partida.
       function cabeAlguienMas() {
-        return datos().miembros.size() <= 50;
+        return datos().miembros.size() <= 50
+          // Y cada uno UNA vez. `hasOnly` no mira repetidos, y la puntuacion
+          // del clan suma la de cada entrada: un lider que se ponia cincuenta
+          // veces a si mismo (o a quien le hubiera pedido entrar) multiplicaba
+          // por cincuenta la nota del clan.
+          && datos().miembros.toSet().size() == datos().miembros.size();
       }
 
       // Quien entra en la plantilla tiene que estar en las solicitudes. Antes el
@@ -563,6 +653,11 @@ service cloud.firestore {
       // worker, que no pasa por aqui. Y el contador es el de la lista.
       function soloEntraQuienLoPide() {
         return datos().miembros.hasOnly(previo().miembros.concat(previo().solicitudes))
+          // La lista de solicitudes solo la escribe quien pide entrar. El lider
+          // la puede vaciar (aceptar o rechazar), nunca llenar: si no, metia ahi
+          // el uid de cualquiera y en la escritura siguiente lo pasaba a la
+          // plantilla, que es justo lo que este bloque tenia que impedir.
+          && datos().get('solicitudes', []).hasOnly(previo().get('solicitudes', []))
           && (!('numMiembros' in datos()) || datos().numMiembros == datos().miembros.size());
       }
 
@@ -626,6 +721,22 @@ service cloud.firestore {
         && datos().logros.size() == 0
         && datos().nombre is string
         && datos().nombre.size() >= 3 && datos().nombre.size() <= 28
+        && textoLimpio(datos().nombre, 28)
+        // Lista cerrada. Sin ella, el clan nacia con los campos que quisiera
+        // quien lo crea —un `numMiembros` de 9.999, una liga, un territorio—
+        // y este documento lo lee cualquiera sin sesion.
+        && datos().keys().hasOnly([
+          'clanId', 'nombre', 'lider', 'miembros', 'oficiales', 'solicitudes',
+          'biciRating', 'numMiembros', 'logros', 'creado',
+          'color', 'color2', 'patron', 'forma', 'emblema', 'siglas',
+          'descripcion', 'zona', 'presentacion', 'tema', 'entrada',
+        ])
+        && (!('clanId' in datos()) || datos().clanId == clanId)
+        && (!('numMiembros' in datos()) || datos().numMiembros == 1)
+        && (!('creado' in datos()) || datos().creado == request.time)
+        // Quien ya esta en un clan no funda otro: saldria en la plantilla de
+        // los dos y sumaria puntos a ambos.
+        && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('clanId', null) == null
         && datos().color.matches('^#[0-9a-fA-F]{6}$')
         // La identidad con la que nace: las mismas formas que al cambiarla.
         && identidadValida(datos().keys());
@@ -635,10 +746,11 @@ service cloud.firestore {
       // identidad del clan.
       allow update: if esLider()
         && cambia().hasOnly([
-          'miembros', 'solicitudes', 'numMiembros',
+          'miembros', 'solicitudes', 'numMiembros', 'plantillaPendiente',
           'oficiales', 'lider', 'descripcion', 'color', 'emblema', 'siglas',
           'color2', 'patron', 'forma', 'zona', 'presentacion', 'tema', 'entrada',
         ])
+        && marcaPlantillaValida()
         && cabeAlguienMas()
         && soloEntraQuienLoPide()
         // La identidad (assets/js/escudo-clan.js). Este documento es publico:
@@ -652,7 +764,8 @@ service cloud.firestore {
 
       // --- Lo que puede un oficial ------------------------------------------
       allow update: if esOficial()
-        && cambia().hasOnly(['miembros', 'solicitudes', 'numMiembros'])
+        && cambia().hasOnly(['miembros', 'solicitudes', 'numMiembros', 'plantillaPendiente'])
+        && marcaPlantillaValida()
         && cabeAlguienMas()
         && soloEntraQuienLoPide()
         // No puede echar al lider, ni echarse a si mismo del cargo por esta via.
@@ -691,7 +804,8 @@ service cloud.firestore {
         && puedeUsarLaWeb()
         && cuentaActiva()
         && entradaDe(previo()) == 'libre'
-        && cambia().hasOnly(['miembros', 'numMiembros', 'solicitudes'])
+        && cambia().hasOnly(['miembros', 'numMiembros', 'solicitudes', 'plantillaPendiente'])
+        && marcaPlantillaValida()
         && !previo().miembros.hasAny([request.auth.uid])
         && datos().miembros == previo().miembros.concat([request.auth.uid])
         && cabeAlguienMas()
@@ -703,12 +817,20 @@ service cloud.firestore {
       // Irse del clan. Cualquiera puede, menos el lider: dejaria el clan sin
       // quien lo gestione. Antes tiene que ceder el mando o disolverlo.
       allow update: if autenticado()
-        && cambia().hasOnly(['miembros', 'numMiembros', 'oficiales'])
+        && cambia().hasOnly(['miembros', 'numMiembros', 'oficiales', 'plantillaPendiente'])
+        && marcaPlantillaValida()
         && previo().lider != request.auth.uid
         && previo().miembros.hasAny([request.auth.uid])
         && !datos().miembros.hasAny([request.auth.uid])
         // Y solo se saca a si mismo: el resto de la lista queda igual.
-        && previo().miembros.hasOnly(datos().miembros.concat([request.auth.uid]));
+        && previo().miembros.hasOnly(datos().miembros.concat([request.auth.uid]))
+        && datos().miembros.hasOnly(previo().miembros)
+        // Lo mismo con los oficiales: solo puede salir el. Antes, al irse, se
+        // podia escribir cualquier lista de oficiales y dejar a un compinche
+        // con poder para expulsar a toda la plantilla.
+        && datos().get('oficiales', []).hasOnly(previo().get('oficiales', []))
+        && previo().get('oficiales', []).hasOnly(datos().get('oficiales', []).concat([request.auth.uid]))
+        && (!('numMiembros' in datos()) || datos().numMiembros == datos().miembros.size());
 
       allow delete: if esLider();
     }
@@ -836,15 +958,31 @@ service cloud.firestore {
     // al azar) como id. Solo la administracion los ve, los crea y los borra; el
     // worker los marca como usados. Nadie mas puede LISTARLOS ni leerlos: quien
     // tiene el enlace lo canjea (abajo), no lo lee.
+    //
+    // Los de pegatina NFC (/admin/nfc/) son los mismos enlaces con dos datos
+    // mas, solo para la administracion: `etiqueta` (donde esta la pegatina) y
+    // `escrito` (cuando se grabo en ella). Es lo unico que se puede cambiar
+    // desde la web; lo de canjeado lo pone el worker.
+    function etiquetaNfcValida() {
+      return !('etiqueta' in datos())
+        || (datos().etiqueta is string && datos().etiqueta.size() <= 60);
+    }
+
     match /recompensas_codigos/{codigo} {
       allow read, delete: if esAdmin();
       allow create: if esAdmin()
         && codigo.matches('^[A-Za-z0-9]{16,40}$')
-        && datos().keys().hasOnly(['recompensa', 'creado', 'por'])
+        && datos().keys().hasOnly(['recompensa', 'creado', 'por', 'nfc', 'etiqueta'])
         && datos().recompensa is string && datos().recompensa.matches('^[a-z0-9-]{1,40}$')
+        && (!('nfc' in datos()) || datos().nfc == true)
+        && etiquetaNfcValida()
         && datos().por == request.auth.uid
         && datos().creado == request.time;
-      allow update: if false;
+      allow update: if esAdmin()
+        && cambia().hasOnly(['etiqueta', 'escrito', 'nfc'])
+        && etiquetaNfcValida()
+        && (!('nfc' in cambia()) || datos().nfc == true)
+        && (!('escrito' in cambia()) || datos().escrito == request.time);
     }
 
     // "Quiero canjear este enlace": uno por piloto y de uno en uno, con el id
@@ -857,6 +995,13 @@ service cloud.firestore {
         && datos().codigo is string && datos().codigo.matches('^[A-Za-z0-9]{16,40}$')
         && datos().estado == 'pendiente'
         && datos().creado == request.time;
+    }
+
+    // Enlaces ya gastados, por la huella SHA-256 del codigo: el que llega tarde
+    // lo sabe al abrirlo. Se pide uno a uno; listarlos no.
+    match /codigos_gastados/{huella} {
+      allow get: if true;
+      allow list, write: if false;
     }
 
     match /canjes_recompensa/{uid} {
@@ -875,24 +1020,44 @@ service cloud.firestore {
     match /config/tienda {
       allow read: if true;
       allow write: if esAdmin()
-        && datos().keys().hasOnly(['visible', 'productos', 'actualizado', 'por'])
+        && datos().keys().hasOnly(['visible', 'productos', 'gemas', 'actualizado', 'por'])
         && datos().visible is bool
         && datos().productos is map
         && datos().productos.keys().hasOnly(['camiseta', 'taza'])
         && (!('camiseta' in datos().productos) || productoTiendaValido(datos().productos.camiseta))
         && (!('taza' in datos().productos) || productoTiendaValido(datos().productos.taza))
+        && (!('gemas' in datos()) || gemasTiendaValidas(datos().gemas))
         && datos().por == request.auth.uid
         && datos().actualizado == request.time;
     }
 
+    // Un enlace de pago de Polar (o del entorno de pruebas), o nada.
+    function enlacePolar(e) {
+      return e is string && e.size() <= 200
+        && (e == '' || e.matches('^https://(buy[.]polar[.]sh/polar_cl_[A-Za-z0-9]+|sandbox-api[.]polar[.]sh/v1/checkout-links/polar_cl_[A-Za-z0-9]+/redirect)$'));
+    }
+
+    function productoPolar(p) {
+      return p.polarProducto is string && p.polarProducto.size() <= 80
+        && enlacePolar(p.enlacePago)
+        && (p.precio is int || p.precio is float) && p.precio >= 0 && p.precio <= 200;
+    }
+
     function productoTiendaValido(p) {
       return p is map
-        && p.keys().hasOnly(['activo', 'precio', 'enlacePago', 'variantes'])
+        && p.keys().hasOnly(['activo', 'precio', 'enlacePago', 'polarProducto', 'variantes'])
         && p.activo is bool
-        && (p.precio is int || p.precio is float) && p.precio >= 0 && p.precio <= 200
-        && p.enlacePago is string && p.enlacePago.size() <= 200
-        && (p.enlacePago == '' || p.enlacePago.matches('^https://buy[.]stripe[.]com/[A-Za-z0-9_]+$'))
+        && productoPolar(p)
         && p.variantes is map && p.variantes.size() <= 12;
+    }
+
+    // Las gemas: hasta cuatro paquetes a la venta en Polar, y lo que cuesta en
+    // gemas cada banner o lema (`precios`, id de recompensa -> gemas).
+    function gemasTiendaValidas(g) {
+      return g is map
+        && g.keys().hasOnly(['packs', 'precios'])
+        && g.packs is map && g.packs.size() <= 4
+        && g.precios is map && g.precios.size() <= 60;
     }
 
     // Un pedido nace como borrador desde el navegador: que producto, que talla
@@ -906,18 +1071,83 @@ service cloud.firestore {
         && cuentaActiva()
         && puedeUsarLaWeb()
         && pedidoId.matches(request.auth.uid + '_' + string(diaUTC()) + '_[0-4]')
-        && datos().keys().hasOnly(['uid', 'producto', 'variante', 'viajeId', 'estado', 'creado'])
-        && datos().producto in ['camiseta', 'taza']
+        && datos().keys().hasOnly(['uid', 'producto', 'variante', 'viajeId', 'envio', 'estado', 'creado'])
+        && datos().producto in ['camiseta', 'taza', 'gemas']
         && datos().variante is string && datos().variante.size() <= 12
         && (!('viajeId' in datos()) || (datos().viajeId is string && datos().viajeId.size() <= 80))
+        // Lo fisico lleva la direccion: la recogemos nosotros, Polar no.
+        && (datos().producto == 'gemas' || envioValido(datos().envio))
         && datos().estado == 'borrador'
         && datos().creado == request.time;
+      // La administracion solo marca lo que ha enviado a mano.
+      allow update: if esAdmin()
+        && cambia().hasOnly(['estado', 'enviadoEn'])
+        && previo().estado in ['preparar', 'pagado', 'en_proveedor', 'en_produccion']
+        && datos().estado == 'enviado';
+      allow delete: if false;
+    }
+
+    function envioValido(e) {
+      return e is map
+        && e.keys().hasOnly(['nombre', 'direccion', 'direccion2', 'ciudad', 'provincia', 'cp', 'pais', 'telefono'])
+        && e.keys().hasAll(['nombre', 'direccion', 'ciudad', 'cp', 'pais'])
+        && e.nombre is string && e.nombre.size() >= 2 && e.nombre.size() <= 100
+        && e.direccion is string && e.direccion.size() >= 3 && e.direccion.size() <= 120
+        && e.get('direccion2', '') is string && e.get('direccion2', '').size() <= 120
+        && e.ciudad is string && e.ciudad.size() >= 2 && e.ciudad.size() <= 60
+        && e.get('provincia', '') is string && e.get('provincia', '').size() <= 60
+        && e.cp is string && e.cp.matches('^[A-Za-z0-9 -]{3,12}$')
+        && e.pais is string && e.pais.matches('^[A-Z]{2}$')
+        && e.get('telefono', '') is string && e.get('telefono', '').matches('^[0-9 +()-]{0,20}$');
+    }
+
+    // Gastar gemas en un banner o un lema: el navegador PIDE y el worker decide
+    // (backend/src/tienda.js, `procesarCanjesGemas`), igual que los enlaces de
+    // evento. Una peticion a la vez por persona.
+    function canjeGemasValido() {
+      return datos().keys().hasOnly(['recompensa', 'estado', 'creado'])
+        && datos().recompensa is string && datos().recompensa.matches('^[a-z0-9-]{1,40}$')
+        && datos().estado == 'pendiente'
+        && datos().creado == request.time;
+    }
+
+    // Premio de las pegatinas (assets/js/premio-qr.js): una peticion por cuenta,
+    // para siempre. El sorteo lo hace el worker (backend/src/premios-qr.js).
+    match /premios_qr/{uid} {
+      allow read: if esYo(uid) || esAdmin();
+      allow create: if esYo(uid)
+        && datos().keys().hasOnly(['estado', 'creado'])
+        && datos().estado == 'pendiente'
+        && datos().creado == request.time
+        && puedeUsarLaWeb() && cuentaActiva();
       allow update, delete: if false;
     }
 
-    // Lo que el worker apunta de Stripe (por donde va leyendo). Nadie mas.
+    match /canjes_gemas/{uid} {
+      allow read: if esYo(uid) || esAdmin();
+      allow create: if esYo(uid) && canjeGemasValido() && puedeUsarLaWeb() && cuentaActiva();
+      allow update: if esYo(uid) && previo().estado != 'pendiente'
+        && canjeGemasValido() && puedeUsarLaWeb() && cuentaActiva();
+      allow delete: if false;
+    }
+
+    // Lo que el worker apunta de Polar (por donde va leyendo). Nadie mas.
     match /tienda_interno/{doc} {
       allow read, write: if false;
+    }
+
+    // Si la administracion exige los dos pasos. La lee quien tiene el rol
+    // aunque aun no los tenga (para saber que le falta); encenderla solo se
+    // puede con el segundo paso ya hecho, y APAGARLA no se puede desde la web:
+    // solo desde la consola de Firebase. Quien robe una sesion no la quita.
+    match /config/seguridad {
+      allow read: if autenticado() && request.auth.token.admin == true;
+      allow write: if autenticado() && request.auth.token.admin == true
+        && segundoFactorReciente()
+        && datos().keys().hasOnly(['adminMfa', 'por', 'actualizado'])
+        && datos().adminMfa == true
+        && datos().por == request.auth.uid
+        && datos().actualizado == request.time;
     }
 
     match /config/{otro} {
@@ -1066,6 +1296,23 @@ service cloud.firestore {
       return !(k in datos()) || (datos()[k] is int && datos()[k] >= 0 && datos()[k] <= 7200);
     }
 
+    // Actividad por usuario y dia (assets/js/metricas.js, `apuntarActividad`):
+    // cuanto tiempo y cuantas visitas, para la adherencia y el tiempo por
+    // usuario del panel. Solo lo escribe el propio usuario, con topes, y solo
+    // lo lee la administracion; el worker lo resume en `metricas/{dia}` y lo
+    // borra al dia siguiente (backend/src/metricas.js, `agregarActividad`).
+    match /actividad/{id} {
+      allow read, delete: if esAdmin();
+      allow create, update: if autenticado()
+        && id == datos().dia + '_' + request.auth.uid
+        && datos().uid == request.auth.uid
+        && datos().keys().hasOnly(['uid', 'dia', 'segundos', 'visitas', 'paginas'])
+        && datos().dia is string && datos().dia.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && datos().segundos is int && datos().segundos >= 0 && datos().segundos <= 86400
+        && datos().visitas is int && datos().visitas >= 0 && datos().visitas <= 500
+        && datos().paginas is int && datos().paginas >= 0 && datos().paginas <= 5000;
+    }
+
     match /sesiones_web/{sesion} {
       allow read: if esAdmin();
       allow delete: if esAdmin();
@@ -1108,8 +1355,34 @@ service cloud.firestore {
           'v_subir',
           'v_bici',
           'v_info',
-          'v_otra'
+          'v_otra',
+          'h00', 'h01', 'h02', 'h03', 'h04', 'h05', 'h06', 'h07', 'h08', 'h09', 'h10', 'h11', 'h12', 'h13', 'h14', 'h15', 'h16', 'h17', 'h18', 'h19', 'h20', 'h21', 'h22', 'h23'
         ])
+        // La hora de Madrid en que empieza la visita (metricas.js): una marca.
+        && marcaDeSesion('h00')
+        && marcaDeSesion('h01')
+        && marcaDeSesion('h02')
+        && marcaDeSesion('h03')
+        && marcaDeSesion('h04')
+        && marcaDeSesion('h05')
+        && marcaDeSesion('h06')
+        && marcaDeSesion('h07')
+        && marcaDeSesion('h08')
+        && marcaDeSesion('h09')
+        && marcaDeSesion('h10')
+        && marcaDeSesion('h11')
+        && marcaDeSesion('h12')
+        && marcaDeSesion('h13')
+        && marcaDeSesion('h14')
+        && marcaDeSesion('h15')
+        && marcaDeSesion('h16')
+        && marcaDeSesion('h17')
+        && marcaDeSesion('h18')
+        && marcaDeSesion('h19')
+        && marcaDeSesion('h20')
+        && marcaDeSesion('h21')
+        && marcaDeSesion('h22')
+        && marcaDeSesion('h23')
         && marcaDeSesion('visitas')
         && marcaDeSesion('d_movil')
         && marcaDeSesion('d_escritorio')
@@ -1177,7 +1450,13 @@ service cloud.firestore {
         // "le pasa a 50.000 personas" y lo subia al primer puesto de lo que
         // arreglar (#67).
         && datos().sesiones is int
-        && datos().sesiones == (resource == null ? 1 : previo().sesiones + 1);
+        && datos().sesiones == (resource == null ? 1 : previo().sesiones + 1)
+        && datos().visto == request.time
+        // Sumar una sesion a un error no es reescribirlo. Sin esto, cualquiera
+        // sin sesion cambiaba el mensaje y la pila de un error ya recogido, que
+        // es lo que lee la administracion para decidir que arreglar.
+        && (resource == null
+          || (datos().mensaje == previo().mensaje && datos().pila == previo().pila));
     }
 
     // --- Foto de perfil --------------------------------------------------------
@@ -1225,14 +1504,31 @@ service cloud.firestore {
           in get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('logros', []);
     }
 
+    // Las redes de la ficha: solo el nombre de usuario de cada una, nunca una
+    // URL (el enlace lo monta assets/js/redes.js con un dominio fijo). Mismos
+    // patrones que `REDES` alli.
+    function redesValidas(r) {
+      return r is map
+        && r.keys().hasOnly(['instagram', 'tiktok', 'strava', 'x'])
+        && (!('instagram' in r) || (r.instagram is string && r.instagram.matches('^[A-Za-z0-9._]{1,30}$')))
+        && (!('tiktok' in r) || (r.tiktok is string && r.tiktok.matches('^[A-Za-z0-9._]{2,24}$')))
+        && (!('strava' in r) || (r.strava is string && r.strava.matches('^[0-9]{1,12}$')))
+        && (!('x' in r) || (r.x is string && r.x.matches('^[A-Za-z0-9_]{1,15}$')));
+    }
+
     match /vitrinas/{nombre} {
       allow read: if true;
       allow create, update: if autenticado()
         && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.usernameLower == nombre
-        && datos().keys().hasOnly(['uid', 'banner', 'lema', 'actualizado'])
+        && datos().keys().hasOnly(['uid', 'banner', 'lema', 'redes', 'desde', 'actualizado'])
         && datos().uid == request.auth.uid
         && recompensaValida(datos().banner)
         && recompensaValida(datos().lema)
+        && redesValidas(datos().get('redes', {}))
+        // La fecha de alta solo puede ser la de tu perfil: nadie se pone mas
+        // antiguedad de la que tiene.
+        && (datos().get('desde', null) == null
+            || datos().desde == get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('creado', null))
         && datos().actualizado == request.time
         && puedeUsarLaWeb()
         && cuentaActiva();

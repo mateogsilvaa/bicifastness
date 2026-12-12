@@ -90,6 +90,20 @@ test('el clan puntua desde su plantilla, no desde lo que diga cada usuario', asy
   assert.strictEqual(clan.numMiembros, 3);
 });
 
+test('un miembro repetido en la plantilla cuenta una sola vez', async () => {
+  sembrar();
+  // Lo que escribia un lider desde la consola antes de que las reglas lo
+  // impidieran: el mismo uid cincuenta veces para multiplicar la nota.
+  bd.sembrar('clanes', [{
+    id: 'rayos', lider: 'u1', miembros: Array(50).fill('u1').concat(['u2']), numMiembros: 51,
+  }]);
+
+  await puntuacion.recalcularClan('rayos');
+  const clan = bd.leer('clanes/rayos');
+  assert.strictEqual(clan.biciRating, 150);
+  assert.strictEqual(clan.numMiembros, 2);
+});
+
 test('un clan vacio puntua cero, no falla', async () => {
   sembrar();
   bd.sembrar('clanes', [{ id: 'rayos', lider: 'u1', miembros: [], numMiembros: 0 }]);
@@ -415,4 +429,52 @@ test('el escudo solo usa colores y claves de verdad, y cae a liso sin segundo co
   // Tinta oscura sobre un color claro.
   assert.strictEqual(piezasEscudo({ color: '#E0A800' }).tinta, '#111110');
   assert.strictEqual(piezasEscudo({ color: '#13A89E' }).tinta, '#FFFFFF');
+});
+
+// --- El avatar que se publica ------------------------------------------------------
+
+test('solo se publica un avatar en data:, nunca una URL ajena', () => {
+  const { avatarSeguro } = require('../src/util');
+  assert.strictEqual(avatarSeguro('https://rastreo.example/pixel.png'), null);
+  assert.strictEqual(avatarSeguro('javascript:alert(1)'), null);
+  assert.strictEqual(avatarSeguro(`data:image/svg+xml,${'x'.repeat(20000)}`), null);
+  assert.strictEqual(avatarSeguro(42), null);
+  assert.strictEqual(avatarSeguro('data:image/svg+xml,%3Csvg%3E'), 'data:image/svg+xml,%3Csvg%3E');
+  assert.strictEqual(avatarSeguro('data:image/webp;base64,AAAA'), 'data:image/webp;base64,AAAA');
+});
+
+test('un clan nuevo o con altas y bajas se recalcula sin esperar a un trayecto', () => {
+  const { clanesPorRecalcular } = require('../src/puntuacion');
+  const r = clanesPorRecalcular([
+    { id: 'nuevo', miembros: ['a'] },
+    { id: 'al-dia', miembros: ['a', 'b'], biciRating: 40, numMiembros: 2, plantillaPublicada: 'a,b|' },
+    { id: 'entro-uno', miembros: ['a', 'b', 'c'], biciRating: 40, numMiembros: 2, plantillaPublicada: 'a,b|' },
+    { id: 'repetido', miembros: ['a', 'a'], biciRating: 10, numMiembros: 1, plantillaPublicada: 'a|' },
+    // La web ya subio numMiembros al aceptar: el numero cuadra pero la ficha
+    // publica no tiene a 'c' (salia "Piloto").
+    { id: 'aceptado-en-web', miembros: ['a', 'c'], biciRating: 40, numMiembros: 2, plantillaPublicada: 'a|c' },
+    { id: 'sin-firma', miembros: ['a'], biciRating: 40, numMiembros: 1 },
+  ]);
+  assert.deepStrictEqual(r, ['nuevo', 'entro-uno', 'aceptado-en-web', 'sin-firma']);
+});
+
+test('quien entra en un clan recupera los viajes que no sumaron a nadie, una vez', () => {
+  const { miembrosNuevos, reclamable, firmaPlantilla } = require('../src/puntuacion');
+  assert.strictEqual(firmaPlantilla({ miembros: ['b', 'a', 'a'], solicitudes: ['c'] }), 'a,b|c');
+
+  // Con firma: solo los que no estaban, sin tope de fecha.
+  assert.deepStrictEqual(miembrosNuevos({ miembros: ['a', 'b', 'c'], plantillaPublicada: 'a,b|c' }), { uids: ['c'], hasta: null });
+  // Sin firma (la primera vez): todos, pero solo lo aprobado antes de fundarse.
+  const creado = { toMillis: () => 1000 };
+  assert.deepStrictEqual(miembrosNuevos({ miembros: ['a'], creado }), { uids: ['a'], hasta: 1000 });
+  assert.deepStrictEqual(miembrosNuevos({ miembros: ['a'] }), { uids: [], hasta: null });
+
+  const t = (ms) => ({ toMillis: () => ms });
+  const r = { desde: 100, hasta: null };
+  assert.strictEqual(reclamable({ revisadoEn: t(500) }, r), true);
+  assert.strictEqual(reclamable({ revisadoEn: t(500), territorioSumado: true }, r), false, 'ya sumo');
+  assert.strictEqual(reclamable({ revisadoEn: t(50) }, r), false, 'demasiado viejo');
+  assert.strictEqual(reclamable({}, r), false, 'sin fecha de aprobacion');
+  assert.strictEqual(reclamable({ revisadoEn: t(500) }, { desde: 100, hasta: 400 }), false, 'aprobado con el clan ya fundado');
+  assert.strictEqual(reclamable({ revisadoEn: t(300) }, { desde: 100, hasta: 400 }), true);
 });

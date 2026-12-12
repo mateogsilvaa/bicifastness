@@ -135,7 +135,7 @@
   --ancho-form: 440px;
   /* La barra inferior mide 84 como en el diseño (TabBar): 50 de contenido y 34
      de la zona del indicador de inicio del iPhone. Sin esa zona (Android), 14. */
-  --alto-barra: 60px;
+  --alto-barra: 50px;
   --pie-barra: max(env(safe-area-inset-bottom, 0px), 14px);
   --toque: 44px;
 
@@ -5127,75 +5127,19 @@ body.con-tutorial { overflow: hidden; }
 .atajo-trayecto-ruta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 18px; letter-spacing: -.01em; }
 .atajo-trayecto-datos { display: flex; align-items: baseline; gap: 12px; font-size: 15px; }
 .atajo-trayecto-datos .cifra { font-size: 22px; font-weight: 800; }
-/* Navegación del circuito */
-:root {
-  --circuito: #10233d;
-  --circuito-activo: #203f63;
-  --circuito-azul: #8ecbff;
-}
-[data-theme="dark"] { --circuito: #0a1626; }
-.nav-inf, .lateral, .portada-cabecera {
-  background: var(--circuito);
-  color: #fff;
-}
-.nav-inf a:not(.subir), .lateral-destinos a, .lateral-ficha small { color: #c3d1e4; }
-.nav-inf a.subir .fab { color: white; background: #146fcf; }
-.lateral .logo, .lateral .lateral-ficha, .portada-cabecera .logo, .portada-nav a { color: white; }
-.lateral .lateral-subir { background: #1675d4; color: white; border-radius: 16px; }
-.lateral .lateral-logo { padding: 6px 6px 28px; }
-.lateral .lateral-logo .logo-anillo { width: 34px; height: 34px; }
-.lateral .lateral-logo .logo-palabra { font-size: 19px; }
-.lateral .racha-mini { color: var(--circuito-azul); }
-.lateral-destinos a { min-height: 48px; }
-.lateral .lateral-ficha { border-top: 1px solid #ffffff26; padding-top: 16px; border-radius: 0; }
-.lateral-destinos a:hover, .lateral .lateral-ficha:hover { background: var(--circuito-activo); color: white; }
-.portada-nav a:hover { color: var(--circuito-azul); }
-.portada-cabecera .boton-pastilla { background: #fff; color: #10233d; }
-@media (max-width: 899px) {
-  .portada-cabecera { align-items: center; padding-block: calc(10px + env(safe-area-inset-top, 0px)) 10px; }
-  .portada-cabecera .boton-pastilla { padding: 10px 18px; }
-}
-@media (min-width: 900px) {
-  .portada-cabecera { padding-block: 18px; }
-}
 .preparando-captura::after {
   content: 'Preparando captura…';
   position: fixed;
   inset: auto 50% calc(var(--alto-barra) + var(--pie-barra) + 14px) auto;
   translate: 50% 0;
-  background: var(--circuito);
-  color: white;
+  background: var(--tinta);
+  color: var(--papel);
   padding: 12px 20px;
   border-radius: 24px;
   white-space: nowrap;
   z-index: 1250;
   pointer-events: none;
 }
-.nav-inf {
-  padding-top: 9px;
-}
-.nav-inf a:not(.subir) {
-  position: relative;
-  min-height: 48px;
-  justify-content: center;
-  font-size: 12px;
-  gap: 4px;
-}
-.nav-inf a[aria-current="page"]:not(.subir), .lateral-destinos a[aria-current="page"] {
-  color: white;
-  background: var(--circuito-activo);
-  border-radius: 16px;
-}
-.nav-inf a.subir { margin-top: -1px; }
-.nav-inf a.subir .fab {
-  width: 50px;
-  height: 50px;
-  border-radius: 50%;
-  outline: 2px solid var(--circuito-azul);
-  outline-offset: 2px;
-}
-.lateral-destinos a[aria-current="page"] { box-shadow: inset 3px 0 var(--circuito-azul); }
-.lateral-logo .logo-palabra { letter-spacing: -.05em; }
 @media (prefers-reduced-motion: no-preference) {
   :is(button,.btn,.nav-inf a,.lateral-destinos a):active:not(:disabled) { scale: .965; }
 }
@@ -5267,7 +5211,7 @@ body.con-tutorial { overflow: hidden; }
 /* El signo de suma se pliega hasta formar una cruz al pulsar. */
 .nav-inf .fab { position: relative; }
 .nav-inf .fab::before, .nav-inf .fab::after {
-  content: ''; position: absolute; width: 21px; height: 2.5px;
+  content: ''; position: absolute; width: 17px; height: 2px;
   border-radius: 2px; background: currentColor;
 }
 .nav-inf .fab::after { rotate: 90deg; }

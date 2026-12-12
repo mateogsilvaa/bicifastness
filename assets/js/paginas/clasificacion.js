@@ -1,3 +1,4 @@
+import { animarOrden, deslizar, gestos } from '/assets/js/movimiento.js';
 // Modulo de la pagina /clasificacion/ (04 Ranking; en escritorio 8c, 8i y 8j).
 //
 // Vive en un fichero propio y no incrustado en el HTML porque la CSP
@@ -18,6 +19,7 @@ import {
 import { iniciarPagina, nombreEstacion, formatearTiempo, normalizarEstacion, miles } from '/assets/js/ui.js';
 import { id, el, icono, estado, reemplazar, pedirTexto, avisar, abrirHoja } from '/assets/js/dom.js';
 import { leerCache, guardarCache } from '/assets/js/cache.js';
+import { guardarTabla, ultimaTabla } from '/assets/js/tablas-offline.js';
 import { traerAgregado } from '/assets/js/agregados.js';
 import { reportarViaje, guardarFavoritas } from '/assets/js/acciones.js';
 import { diaMadrid, lunesDeLaSemana } from '/assets/js/dia.js';
@@ -86,12 +88,17 @@ const cache = new Map();
 async function traer(nombre) {
   if (cache.has(nombre)) return cache.get(nombre);
   const guardado = leerCache(nombre);
+  if (!navigator.onLine) {
+    const copia = ultimaTabla(nombre);
+    if (copia) return copia;
+  }
   if (guardado !== undefined) { cache.set(nombre, guardado); return guardado; }
   try {
     const snap = await getDoc(doc(db, 'agregados', nombre));
     const datos = snap.exists() ? snap.data() : null;
     cache.set(nombre, datos);
     guardarCache(nombre, datos);
+    guardarTabla(nombre, datos);
     return datos;
   } catch (error) {
     // `permission-denied` aqui casi siempre son reglas desplegadas anteriores
@@ -101,6 +108,8 @@ async function traer(nombre) {
       ? 'Las clasificaciones no están disponibles. Si acabas de desplegar, revisa las reglas de Firestore.'
       : 'No hemos podido cargar la clasificación.';
     console.debug(`No se ha podido leer agregados/${nombre}`, error);
+    const copia = ultimaTabla(nombre);
+    if (copia) return copia;
     cache.set(nombre, null);
     return null;
   }
@@ -114,13 +123,13 @@ async function clanesDelMapa() {
 // --- Piezas ---------------------------------------------------------------------
 
 function esqueleto(filas = 8) {
-  return el('div', { clase: 'esqueleto-lista' }, Array.from({ length: filas }, (_, i) => el('div', { clase: 'esqueleto-fila' }, [
+  return el('div', { clase: 'esqueleto-lista', attrs: { role: 'status', 'aria-label': 'Cargando clasificación' } }, Array.from({ length: filas }, (_, i) => el('div', { clase: 'esqueleto-fila' }, [
     el('span'), el('span', { estilo: { width: `${[70, 55, 62, 48, 66, 58, 72, 50][i % 8]}%` } }), el('span'),
   ])));
 }
 
 function vacio(titulo, texto) {
-  return el('div', { clase: 'vacio-rayas' }, [el('strong', { texto: titulo }), el('span', { texto })]);
+  return el('div', { clase: 'vacio-rayas', attrs: { role: 'status' } }, [icono('clasificacion'), el('strong', { texto: titulo }), el('span', { texto })]);
 }
 
 function errorRed(reintentar) {
@@ -179,7 +188,7 @@ function filaPiloto(f, { yo, zona, valor, clanes, columnas = null, flecha = fals
   const division = conInsignia ? DIVISIONES[f.division] || '' : '';
   return el('button', {
     clase: `fila-ranking ${yo ? 'tuya' : ''} ${flecha ? 'con-flecha' : ''} ${conInsignia ? 'con-insignia' : ''}`,
-    attrs: { type: 'button', 'aria-label': `${f.pos}.º ${f.nombre}${division ? `, ${division}` : ''}, ${valor}` },
+    attrs: { type: 'button', 'data-piloto': f.nombre, 'aria-label': `${f.pos}.º ${f.nombre}${division ? `, ${division}` : ''}, ${valor}` },
     on: { click: () => abrirPiloto(f.nombre) },
   }, [
     conInsignia ? null : el('span', { clase: `zona ${zona || ''}`, attrs: { 'aria-hidden': 'true' } }),
@@ -205,10 +214,13 @@ function filaPiloto(f, { yo, zona, valor, clanes, columnas = null, flecha = fals
   ]);
 }
 
+let revision = 0;
 async function pintarPilotos() {
+  const turno = ++revision;
   const destino = $('tabla-pilotos');
   const params = parametros();
   const clave = haySesion ? await claveDeMiGrupo() : null;
+  if (turno !== revision) return;
   const pedido = params.get('ambito');
   ambito = pedido === 'ligas' ? 'ligas' : pedido === 'madrid' || !clave ? 'madrid' : 'grupo';
   modo = MODOS[params.get('modo')] ? params.get('modo') : 'general';
@@ -235,13 +247,16 @@ async function pintarPilotos() {
     : ambito === 'ligas' ? 'Cada liga dura dos semanas. Al cerrarla, los primeros de cada grupo suben y los últimos bajan.'
       : MODOS[modo].explica;
 
-  reemplazar(destino, esqueleto());
-  if (ambito === 'ligas') { await pintarLigas(destino, clave); return; }
+  const ordenar = animarOrden(destino);
+  if (!destino.querySelector('[data-piloto]') || ambito === 'ligas') reemplazar(destino, esqueleto());
+  if (ambito === 'ligas') { await pintarLigas(destino, clave, turno); return; }
   const clanes = await clanesDelMapa();
+  if (turno !== revision) return;
   const escritorio = window.matchMedia('(min-width: 900px)').matches;
 
   if (ambito === 'grupo') {
     const grupo = await traer(`grupo-${clave}`);
+    if (turno !== revision) return;
     if (!grupo?.filas?.length) { reemplazar(destino, fallo ? errorRed(pintarPilotos) : vacio('Tu grupo aún no tiene tabla', 'Se forma en cuanto se verifique el primer trayecto de la liga.')); return; }
     const mueven = grupo.mueven ?? 4;
     const miDivision = divisionDeClave(clave);
@@ -259,6 +274,7 @@ async function pintarPilotos() {
     ]);
     // En escritorio, la tabla de verdad con una columna por modo (8c).
     const extras = escritorio ? await Promise.all(['sprint', 'fondo', 'constancia'].map((m) => traer(`ranking-${m}`))) : null;
+    if (turno !== revision) return;
     const valorDe = (m, nombre) => {
       const f = extras?.[['sprint', 'fondo', 'constancia'].indexOf(m)]?.filas?.find((x) => x.nombre === nombre);
       return f ? MODOS[m].formato(f.puntos) : '—';
@@ -291,11 +307,13 @@ async function pintarPilotos() {
       ]),
       pieActualizado(grupo),
     ]);
+    ordenar();
     filaFija(grupo.filas, (f) => numero(f.puntos), 'pts');
     return;
   }
 
   const agregado = await traer(`ranking-${modo}`);
+  if (turno !== revision) return;
   if (!agregado?.filas?.length) {
     reemplazar(destino, fallo ? errorRed(pintarPilotos) : vacio('Todavía no hay nadie en esta tabla', modo === 'constancia' ? 'Las rachas empiezan con el primer trayecto verificado.' : 'Los puntos salen de los trayectos verificados.'));
     return;
@@ -318,6 +336,7 @@ async function pintarPilotos() {
     agregado.paginas > 1 ? el('p', { clase: 'pie-actualizado', texto: `Se ven los ${resto.length + (podio ? 3 : 0)} primeros de ${numero(agregado.total)}.` }) : null,
     pieActualizado(agregado),
   ]);
+  ordenar();
   filaFija(agregado.filas, (f) => formato(f.puntos), MODOS[modo].unidad);
 }
 
@@ -328,14 +347,16 @@ async function pintarPilotos() {
 // grupo se despliega para ver su tabla entera: esa lectura solo se paga al
 // abrirlo.
 
-async function pintarLigas(destino, miClave) {
+async function pintarLigas(destino, miClave, turno) {
   const datos = await traer('ligas');
+  if (turno !== revision) return;
   if (!datos?.niveles?.length) {
     reemplazar(destino, fallo ? errorRed(pintarPilotos) : vacio('Todavía no hay ligas', 'Se forman en cuanto se verifique el primer trayecto.'));
     $('fila-fija').classList.add('oculto');
     return;
   }
   const clanes = await clanesDelMapa();
+  if (turno !== revision) return;
   reemplazar(destino, [
     datos.inicio && datos.fin
       ? el('p', { clase: 'ligas-calendario' }, [
@@ -915,6 +936,11 @@ async function denunciarNombre(nombre, viajeId) {
 
 // --- Pestañas y carga --------------------------------------------------------------
 
+let indice = 0;
+gestos($('principal'), (paso) => {
+  if (PESTANAS[indice + paso]) mostrar(PESTANAS[indice + paso]);
+});
+
 function mostrar(pestana, { recordar = true } = {}) {
   const activa = PESTANAS.includes(pestana) ? pestana : 'pilotos';
   for (const p of PESTANAS) {
@@ -922,6 +948,10 @@ function mostrar(pestana, { recordar = true } = {}) {
     $(`tab-${p}`).setAttribute('aria-pressed', String(p === activa));
     $(`panel-${p}`).classList.toggle('oculto', p !== activa);
   }
+  const siguiente = PESTANAS.indexOf(activa);
+  if (recordar) deslizar($('panel-' + activa), Math.sign(siguiente - indice));
+  indice = siguiente;
+  if (activa !== 'pilotos') revision++;
   if (recordar) cambiarParametro('tab', activa === 'pilotos' ? null : activa);
   // "Septiembre · acaba mañana" solo va en Pilotos (4a, 4b); Rutas y Clanes
   // (4c, 4e) llevan el titulo solo.
@@ -938,6 +968,23 @@ function mostrar(pestana, { recordar = true } = {}) {
 }
 
 for (const p of PESTANAS) $(`tab-${p}`).addEventListener('click', () => mostrar(p));
+
+// La copia pública se puede mostrar antes de identificar al piloto. Nunca
+// atribuirle un puesto hasta que lleguen su sesión y el grupo correcto.
+const inicial = parametros();
+if (!inicial.has('ruta') && (!inicial.has('tab') || inicial.get('tab') === 'pilotos')
+    && (!inicial.has('ambito') || inicial.get('ambito') === 'madrid')) {
+  const filtro = Object.hasOwn(MODOS, inicial.get('modo')) ? inicial.get('modo') : 'general';
+  const anterior = ultimaTabla('ranking-' + filtro);
+  if (anterior?.filas?.length) {
+    const clanes = ultimaTabla('mapa')?.clanes || {};
+    reemplazar($('tabla-pilotos'), [
+      el('p', { clase: 'actualizando', texto: 'Madrid · Última clasificación guardada' }),
+      el('div', { clase: 'lista-ranking' }, anterior.filas.slice(0, 15).map((f) =>
+        filaPiloto(f, { valor: MODOS[filtro].formato(f.puntos), clanes, insignia: true }))),
+    ]);
+  }
+}
 
 onAuthStateChanged(auth, async (u) => {
   haySesion = Boolean(u);

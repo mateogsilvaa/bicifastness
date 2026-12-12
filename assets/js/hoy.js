@@ -1,3 +1,4 @@
+import { contar, particulas } from './movimiento.js';
 /**
  * 02 Hoy: la pantalla que se abre cada dia.
  *
@@ -92,7 +93,10 @@ function botonSubir(texto, { secundario = false, clase = '', arrastre = '' } = {
 }
 
 function pintarSubir(perfil, modo) {
-  if (modo === 'en-cola') { reemplazar($('bloque-subir')); return; }
+  if (modo === 'en-cola') {
+    reemplazar($('bloque-subir'), botonSubir('Subir otro trayecto', { secundario: true }));
+    return;
+  }
   const lleva = llevaHoy(perfil);
   const quedan = Math.max(0, CUPO - lleva);
   if (modo === 'salvado') {
@@ -175,7 +179,7 @@ function pintarRacha(perfil, { enCola = false } = {}) {
         el('span', { texto: 'En cuanto se verifique, hoy queda salvado.' }),
       ]),
     ]));
-    // 2d: mientras espera, sin boton de subir; debajo van las misiones.
+    // 2d: mientras espera puede añadir otro trayecto.
     return 'en-cola';
   }
 
@@ -748,7 +752,23 @@ function avisarCambioDivision(perfil) {
  * @param {{uid: string}} usuario
  * @param {object} perfil
  */
-export async function pintarHoy(usuario, perfil) {
+export function pintarResumen(perfil, fallo = false) {
+  if (fallo || !navigator.onLine) {
+    for (const id of ['ruta-del-dia', 'division']) reemplazar($(id));
+  }
+  pintarCabecera(perfil, false);
+  reemplazar($('racha'), el('div', { clase: 'tarjeta-grande hoy-racha compacta' }, [
+    anilloSemana(estadosSemana(perfil), { tam: 84, numero: String(perfil.racha || 0), pie: 'días' }),
+    el('div', { clase: 'hoy-racha-texto' }, [
+      el('strong', { texto: (perfil.viajesVerificados || 0) + ' trayectos verificados' }),
+      el('span', { texto: 'Última actualización · ' + new Date(perfil.guardadoEn).toLocaleString('es-ES') }),
+    ]),
+  ]));
+  pintarSubir({ ...perfil, misiones: { fecha: perfil.llevaHoy?.dia, trayectos: perfil.llevaHoy?.trayectos } }, 'normal');
+  reemplazar($('misiones'), el('p', { clase: !fallo && navigator.onLine ? 'actualizando' : '', texto: !fallo && navigator.onLine ? 'Actualizando misiones…' : 'No se han podido actualizar las misiones.' }));
+}
+
+export async function pintarHoy(usuario, perfil, previo) {
   // Quien aun no ha subido nada ve el Hoy de verdad (racha a 0, misiones, ruta
   // del dia): la pantalla de bienvenida con los tres pasos sobraba.
   pintarCabecera(perfil, false);
@@ -756,6 +776,11 @@ export async function pintarHoy(usuario, perfil) {
   const enCola = seguirViajeEnCurso(perfil, () => {});
   celebrarAlLlegar(perfil);
   const modo = pintarRacha(perfil, { enCola });
+  const cifra = $('racha').querySelector('.anillo-numero');
+  if (cifra && /^\d+$/.test(cifra.textContent)) {
+    contar(cifra, previo?.racha || 0, perfil.racha || 0);
+    if (previo && perfil.racha > previo.racha) particulas(cifra);
+  }
   pintarSubir(perfil, modo);
 
   if (modo === 'riesgo') pintarAyudaRiesgo(perfil);

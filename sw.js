@@ -11,14 +11,16 @@
  * directo a la red.
  */
 
-const CACHE = 'bicifastness-v9';
+const CACHE = 'bicifastness-v10';
 
 // Pagina que se sirve cuando no hay red y la ruta pedida no esta cacheada.
 const OFFLINE = '/offline/';
 
 const ESTATICOS = [
+  /* MODULOS_INICIO */
   '/',
   OFFLINE,
+  '/data/emt.geojson',
   '/assets/css/app.css',
   '/assets/fonts/archivo-latin.woff2',
   '/assets/img/iconos.svg',
@@ -53,7 +55,7 @@ self.addEventListener('install', (evento) => {
     caches.open(CACHE)
       // addAll falla entero si un solo recurso falla; con allSettled la
       // instalacion no se cae porque un fichero no este todavia publicado.
-      .then((cache) => Promise.allSettled(ESTATICOS.map((url) => cache.add(url))))
+      .then((cache) => Promise.allSettled([...new Set(ESTATICOS)].map((url) => cache.add(new Request(url, { credentials: 'omit' })))))
       .then(() => self.skipWaiting())
   );
 });
@@ -62,14 +64,14 @@ self.addEventListener('activate', (evento) => {
   evento.waitUntil(
     caches.keys()
       .then((nombres) => Promise.all(
-        nombres.filter((n) => n !== CACHE).map((n) => caches.delete(n))
+        nombres.filter((n) => n.startsWith('bicifastness-') && n !== CACHE).map((n) => caches.delete(n))
       ))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', (evento) => {
-  const peticion = evento.request;
+  let peticion = evento.request;
   const url = new URL(peticion.url);
 
   // Fotos -> Compartir -> bicifastness (`share_target` del manifiesto). La
@@ -81,10 +83,15 @@ self.addEventListener('fetch', (evento) => {
     return;
   }
 
-  // Solo GET del propio origen. Nunca datos, nunca terceros, nunca autenticado.
+  // Solo código público con versión fija. Nunca endpoints de autenticación ni Firestore.
   if (peticion.method !== 'GET') return;
+  if (url.origin === 'https://www.gstatic.com' && !url.search &&
+      /^\/firebasejs\/10\.14\.1\/firebase-(app|auth|firestore|app-check)\.js$/.test(url.pathname)
+      && peticion.mode === 'cors' && peticion.credentials !== 'include') {
+    evento.respondWith(cachePrimero(peticion));
+    return;
+  }
   if (url.origin !== self.location.origin) return;
-  if (peticion.credentials === 'include') return;
 
   // El motor y el modelo del OCR (#8) NO pasan por aqui. Son casi seis megas, y
   // la estrategia de abajo es stale-while-revalidate: responderia rapido, si,
@@ -92,14 +99,25 @@ self.addEventListener('fetch', (evento) => {
   // la cache HTTP del navegador.
   if (url.pathname.startsWith('/assets/ocr/')) return;
 
-  // --- Navegacion: red primero, y si no hay red, algo util ------------------
-  // Sin esto, abrir la app sin cobertura daba el error del navegador. Va red
-  // primero y no cache primero para que nadie se quede con un armazon viejo
-  // despues de un despliegue.
+  // Las navegaciones incluyen credenciales por defecto. Guardar solo la
+  // plantilla estática, sin parámetros (enlaces de acceso, tokens, etc.).
   if (peticion.mode === 'navigate') {
     if (SIN_CACHEAR.some((ruta) => url.pathname.startsWith(ruta))) return;
-    evento.respondWith(navegar(peticion));
+    if (/^\/(?:clasificacion\/|territorio\/|yo\/|subir\/)?$/.test(url.pathname)) {
+      const plantilla = new Request(url.origin + url.pathname, { credentials: 'omit' });
+      const red = navegar(plantilla);
+      evento.waitUntil(red.then(() => undefined));
+      // Al pedir una actualización explícita esperar el HTML revalidado.
+      evento.respondWith(peticion.cache === 'reload' || peticion.cache === 'no-cache'
+        ? red : caches.match(plantilla).then((copia) => copia || red));
+    } else evento.respondWith(navegar(peticion, false));
     return;
+  }
+  // Las etiquetas <link>, <img> y <script> clásicas también envían
+  // credenciales. Para estos directorios públicos pedir una copia anónima.
+  if (peticion.credentials === 'include') {
+    if (!/^\/(assets|images|data)\//.test(url.pathname)) return;
+    peticion = new Request(peticion, { credentials: 'omit' });
   }
 
   const esEstatico = /\.(css|js|png|jpg|jpeg|svg|webp|woff2?|json|geojson|mp3|webmanifest)$/i.test(url.pathname);
@@ -177,7 +195,7 @@ async function recibirCompartida(peticion) {
 
 /** Guarda una respuesta si vale la pena. */
 function guardar(peticion, respuesta) {
-  if (!respuesta.ok || respuesta.type !== 'basic') return respuesta;
+  if (!respuesta.ok || !['basic', 'cors'].includes(respuesta.type)) return respuesta;
   const copia = respuesta.clone();
   caches.open(CACHE).then((cache) => cache.put(peticion, copia));
   return respuesta;
@@ -218,13 +236,13 @@ function cacheRapido(peticion) {
  * Orden: red -> el armazon cacheado de esa misma pagina -> la pagina offline.
  * Lo ultimo es lo que convierte "no hay internet" en algo que se puede leer.
  */
-async function navegar(peticion) {
+async function navegar(peticion, guardarHTML = true) {
   try {
     // Igual que el codigo: el HTML nuevo, no el de hace diez minutos.
     const respuesta = await fetch(peticion, { cache: 'no-cache' });
-    if (respuesta.ok && respuesta.type === 'basic') {
-      const copia = respuesta.clone();
-      caches.open(CACHE).then((cache) => cache.put(peticion, copia));
+    if (guardarHTML && respuesta.ok && respuesta.type === 'basic') {
+      const cache = await caches.open(CACHE);
+      await cache.put(peticion, respuesta.clone()).catch(() => { /* Sin cuota, servir la respuesta de red. */ });
     }
     return respuesta;
   } catch {
@@ -262,7 +280,7 @@ self.addEventListener('push', (evento) => {
     badge: '/images/icono/insignia-96.png',
     // Agrupa por tipo: dos avisos de racha el mismo dia se sustituyen en vez de
     // apilarse. Sin esto, volver tras un rato es encontrarse ocho.
-    tag: datos.tipo || 'general',
+    tag: datos.tag || datos.tipo || 'general',
     renotify: false,
     data: { url: datos.url || '/' },
   }));

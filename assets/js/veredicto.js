@@ -1,3 +1,4 @@
+import { particulas } from './movimiento.js';
 /**
  * El detalle de un trayecto ya resuelto (03 Subir · 3e, 3k, 3l y 3m; en
  * escritorio, el dialogo de 8h).
@@ -200,6 +201,7 @@ export function abrirVerificado(viaje, contexto = {}) {
   ], 'Trayecto verificado', contexto.destino);
 
   aparecerPorPartes(nodosFilas);
+  if (!sinPuntos && total > 0) requestAnimationFrame(() => particulas(cifra));
   if (contexto.destino) { contar(cifra, total); return cerrar; }
   if (!sinPuntos) { contar(cifra, total); sonar(); }
   seguir.focus();

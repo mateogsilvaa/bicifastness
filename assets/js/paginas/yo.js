@@ -1,3 +1,4 @@
+import { mantener, deslizar } from '/assets/js/movimiento.js';
 // Modulo de la pagina /yo/ (Tu).
 //
 // Vive en un fichero propio y no incrustado en el HTML porque la CSP
@@ -103,6 +104,7 @@ if (viajePedido) {
   history.replaceState(null, '', `${window.location.pathname}#historial`);
 }
 
+let ultimaVista;
 function mostrarVista() {
   const pedida = window.location.hash.slice(1);
   const vista = VISTAS.includes(pedida) ? pedida : 'resumen';
@@ -113,6 +115,10 @@ function mostrarVista() {
   const lateral = ancho ? ['insignias'] : [];
   for (const v of VISTAS) id(`vista-${v}`).classList.toggle('oculto', v !== vista && !lateral.includes(v));
   id('principal').classList.toggle('yo-ancho', ancho);
+  if (ultimaVista && ultimaVista !== vista) {
+    deslizar(id('vista-' + vista), vista === 'resumen' || ultimaVista === 'datos' ? -1 : 1);
+  }
+  ultimaVista = vista;
   window.scrollTo(0, 0);
 
   if (perfil) {
@@ -224,7 +230,7 @@ async function cargarPerfil() {
   perfil = snap.data();
   // La ficha del lateral (08) y /offline/ salen de aqui: pintar el lateral no
   // puede costar una lectura en cada pagina.
-  guardarResumenOffline(perfil);
+  guardarResumenOffline(perfil, { uid: usuario.uid });
 
   // Primero lo que ya esta en el documento, para que la pantalla no espere a
   // nada; despues se completa con lo que cuesta una lectura.
@@ -782,7 +788,7 @@ async function montarAvisosPush(datos) {
   ];
 
   // 8o: a la derecha, cuando o donde llega cada uno.
-  const NOTAS = { viajeResuelto: 'aceptado o no', rachaEnPeligro: '20:00', recordPerdido: '1.º puesto', adelantado: 'tus tramos', recompensa: 'eventos y logros', cambioDivision: 'lunes, cada dos semanas' };
+  const NOTAS = { resumenDiario: '9, 15 y 21 h', viajeResuelto: 'aceptado o no', rachaEnPeligro: '20:00', recordPerdido: '1.º puesto', adelantado: 'tus tramos', recompensa: 'eventos y logros', cambioDivision: 'lunes, cada dos semanas' };
   for (const [tipo, info] of Object.entries(TIPOS_PUSH)) {
     const fila = interruptor(
       info.etiqueta,
@@ -869,8 +875,8 @@ id('btn-borrar').addEventListener('click', () => {
     attrs: { type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
       'aria-label': `Escribe ${nombre} para confirmar` },
   });
-  const eliminar = el('button', { clase: 'btn peligro lleno', attrs: { type: 'button', disabled: '' } },
-    [icono('papelera'), el('span', { texto: 'Eliminar para siempre' })]);
+  const eliminar = el('button', { clase: 'btn peligro lleno mantener', attrs: { type: 'button', disabled: '' } },
+    [icono('papelera'), el('span', { texto: 'Mantén 1 s para eliminar' })]);
   const cancelar = el('button', { clase: 'btn plano', texto: 'Cancelar', attrs: { type: 'button' } });
   const mensaje = el('p', { clase: 'mensaje', attrs: { 'aria-live': 'polite' } });
 
@@ -908,7 +914,8 @@ id('btn-borrar').addEventListener('click', () => {
   velo.addEventListener('click', cerrar);
   document.addEventListener('keydown', alTeclado);
 
-  eliminar.addEventListener('click', async () => {
+  mantener(eliminar, async () => {
+    if (!hoja.isConnected || eliminar.disabled) return;
     if (campo.value.trim() !== nombre) return;
     eliminar.disabled = true;
     cancelar.disabled = true;

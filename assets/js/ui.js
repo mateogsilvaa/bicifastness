@@ -3,6 +3,7 @@
  * de cookies. Antes estaban copiadas en cada pagina con pequenas diferencias.
  */
 
+import { activarActualizacion } from './actualizar.js';
 import { ESTACIONES } from '../data/estaciones.js';
 import { fotoPropiaLocal, ponerFoto } from './foto-local.js';
 import { el, id, icono, reemplazar } from './dom.js';
@@ -57,6 +58,7 @@ export function temaElegido() {
   }
 }
 
+let finTema;
 let escuchandoSistema = false;
 
 export function aplicarTema() {
@@ -83,6 +85,10 @@ export function elegirTema(opcion) {
   } catch {
     // Sin almacenamiento el tema dura lo que la pagina, que es mejor que nada.
   }
+  const raiz = document.documentElement;
+  raiz.classList.add('cambiando-tema');
+  clearTimeout(finTema);
+  finTema = setTimeout(() => raiz.classList.remove('cambiando-tema'), 260);
   return aplicarTema();
 }
 
@@ -236,7 +242,7 @@ export function montarNavegacion(activo) {
           'aria-current': esActivo(SUBIR.slug) ? 'page' : null,
           'data-subir': '',
         },
-      }, [el('span', { clase: 'fab' }, [icono(SUBIR.icono)])]),
+      }, [el('span', { clase: 'fab', attrs: { 'aria-hidden': 'true' } })]),
       destino(DESTINOS[2]),
       destino(DESTINOS[3]),
     ]);
@@ -299,21 +305,10 @@ function fichaLateral() {
 
 // --- Subir desde cualquier pantalla ---------------------------------------------
 //
-// 03 Subir y 08 Escritorio: el + abre directamente el selector de fotos (a partir
-// de la tercera vez; las dos primeras se enseña la hoja que explica que captura
-// subir), Ctrl/⌘+V pega una captura en cualquier pantalla, arrastrar una imagen
+// En móvil todas las entradas abren el mismo selector. Ctrl/⌘+V pega
+// una captura en cualquier pantalla, arrastrar una imagen
 // sobre la ventana la suelta para leerla, y N lleva a subir. En todos los casos la
 // imagen se deja en `captura-pendiente.js` y /subir/ la recoge al cargar.
-
-const CLAVE_SUBIDAS = 'bf_subidas_abiertas';
-
-/** Cuantas veces se ha abierto la subida en este navegador. */
-export function vecesSubidaAbierta() {
-  try { return Number(localStorage.getItem(CLAVE_SUBIDAS)) || 0; } catch { return 0; }
-}
-export function anotarSubidaAbierta() {
-  try { localStorage.setItem(CLAVE_SUBIDAS, String(vecesSubidaAbierta() + 1)); } catch { /* modo privado */ }
-}
 
 let atajosMontados = false;
 
@@ -325,8 +320,15 @@ function llevasHoy() {
 }
 
 async function irASubirCon(ficheros) {
-  const { guardarPendiente } = await import('./captura-pendiente.js');
-  if (await guardarPendiente(ficheros)) window.location.href = '/subir/?pendiente=1';
+  const lista = Array.from(ficheros);
+  try {
+    const { guardarPendiente } = await import('./captura-pendiente.js');
+    if (await guardarPendiente(lista)) {
+      location.assign('/subir/?pendiente=1');
+      return;
+    }
+  } catch { /* IndexedDB no disponible */ }
+  location.assign('/subir/?elegir=1');
 }
 
 const escribiendo = (objetivo) => objetivo instanceof HTMLElement
@@ -343,27 +345,22 @@ function montarAtajosDeSubida(enSubir) {
   // intermedia. Solo con un gesto de la persona se puede abrir un selector, por
   // eso va en el clic y no al llegar a /subir/.
   document.addEventListener('click', (evento) => {
-    const enlace = evento.target.closest?.('[data-subir]');
+    const enlace = evento.target.closest?.('a[href="/subir/"]');
     if (!enlace) return;
     // En escritorio el boton lleva SIEMPRE a /subir/ (8f: la captura a la
     // izquierda y el billete a la derecha); nada de saltarse la pagina.
     if (window.matchMedia('(min-width: 900px)').matches) return;
-    // 3a: las dos primeras veces, en el movil, la hoja de subida sobre esta
-    // misma pantalla.
-    if (vecesSubidaAbierta() < 2) {
-      evento.preventDefault();
-      anotarSubidaAbierta();
-      import('./hoja-subir.js').then((m) => m.abrirHojaSubir());
-      return;
-    }
+    if (evento.defaultPrevented || evento.ctrlKey || evento.metaKey || evento.shiftKey || evento.altKey) return;
     evento.preventDefault();
-    const selector = document.createElement('input');
-    selector.type = 'file';
-    selector.accept = 'image/*';
-    selector.multiple = true;
-    selector.addEventListener('change', () => {
-      if (selector.files?.length) irASubirCon(selector.files);
-    });
+    let selector = id('capturas-rapidas');
+    if (!selector) {
+      selector = el('input', { attrs: { id: 'capturas-rapidas', type: 'file', accept: 'image/*', multiple: '', hidden: '' } });
+      document.body.append(selector);
+      selector.addEventListener('change', () => {
+        if (selector.files.length) irASubirCon(selector.files);
+      });
+    }
+    selector.value = '';
     selector.click();
   });
 
@@ -583,6 +580,16 @@ export function iniciarPagina(seccionActiva) {
   // registra en todas las paginas porque cualquiera puede ser la primera que
   // alguien abre.
   registrarServiceWorker();
+  if (['ahora', 'clasificacion', 'territorio', 'yo', 'subir'].includes(seccionActiva)) activarActualizacion();
+  const red = el('div', { clase: 'aviso-red', attrs: { role: 'status' } });
+  document.body.append(red);
+  const conexion = () => {
+    red.hidden = navigator.onLine;
+    red.textContent = red.hidden ? '' : 'Sin conexión · Los datos pueden estar desactualizados';
+  };
+  conexion();
+  window.addEventListener('offline', conexion);
+  window.addEventListener('online', conexion);
 }
 
 /**

@@ -3263,7 +3263,11 @@ async function main() {
   // Los avisos de racha leen `usuarios` una vez al dia, a las 20:00. Es el aviso
   // que justifica todo el push, y la funcion corta por la hora antes de leer
   // nada: en las otras 287 pasadas no cuesta una sola lectura.
-  if (!degradado) await avisarRachasEnPeligro();
+  if (!degradado) {
+    await avisarRachasEnPeligro();
+    await require('./src/avisos-diarios').enviarDiarios(db, SIMULAR)
+      .catch((error) => console.warn('Sin avisos diarios:', error.message));
+  }
 
   // Lo ultimo, para contar tambien lo que ha costado el trabajo periodico.
   await cerrarCuota(cuotaAlEmpezar);

@@ -12,6 +12,7 @@
 
 import { db, doc, getDoc } from '/assets/js/firebase.js';
 import { leerCache, guardarCache } from '/assets/js/cache.js';
+import { guardarTabla } from '/assets/js/tablas-offline.js';
 
 /** Agregados ya pedidos en esta carga de pagina. */
 const enMemoria = new Map();
@@ -39,6 +40,7 @@ export async function traerAgregado(nombre) {
 
   enMemoria.set(nombre, datos);
   guardarCache(nombre, datos);
+  guardarTabla(nombre, datos);
   return datos;
 }
 

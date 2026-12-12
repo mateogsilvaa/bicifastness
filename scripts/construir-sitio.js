@@ -237,7 +237,12 @@ function optimizar(destino, version) {
   //    anteriores) y lo que precarga, con las mismas URLs que pedira la pagina.
   const sw = path.join(destino, 'sw.js');
   if (fs.existsSync(sw)) {
+    // Al instalar por primera vez la portada ya se descargó sin controlador.
+    // Incluir su grafo estático para poder reabrirla sin otra visita en línea.
+    const portada = precargas.get(path.join(destino, 'index.html'));
+    const inicio = portada ? [...portada.propios.map(conVersion), ...portada.externos] : [];
     const codigo = fs.readFileSync(sw, 'utf8')
+      .replace('/* MODULOS_INICIO */', inicio.map((url) => JSON.stringify(url) + ',').join('\n  '))
       .replace(/const CACHE = '([^']+)';/, (_, nombre) => `const CACHE = '${nombre}-${version}';`)
       .replace(/'(\/assets\/[^'?]+\.(?:js|css))'/g, (_, ruta) => `'${conVersion(ruta)}'`);
     fs.writeFileSync(sw, codigo);

@@ -33,6 +33,10 @@ const { diaMadrid } = require('./util');
  * de todo, y el push es el canal que mas rapido se desactiva para siempre.
  */
 const TIPOS = {
+  resumenDiario: {
+    etiqueta: 'Tres avisos diarios de misiones y trayectos',
+    porDefecto: false,
+  },
   viajeResuelto: {
     etiqueta: 'Cuando se resuelve un trayecto',
     // Lo que la persona esta esperando activamente: por defecto, si.
@@ -159,7 +163,7 @@ async function enviar(uid, tipo, mensaje, { simular = false } = {}) {
 
   for (const suscripcion of suscripciones) {
     try {
-      await webpush.sendNotification(suscripcion, carga);
+      await webpush.sendNotification(suscripcion, carga, tipo === "resumenDiario" ? { TTL: 3600 } : {});
       enviados++;
     } catch (error) {
       // 404 y 410 son la respuesta del servicio de push a "esta suscripcion ya

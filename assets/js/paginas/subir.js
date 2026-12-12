@@ -1,3 +1,4 @@
+import { deslizar } from '/assets/js/movimiento.js';
 // Modulo de la pagina /subir/ (03 Subir; en escritorio, 8b, 8f y 8g).
 //
 // Vive en un fichero propio y no incrustado en el HTML porque la CSP
@@ -23,7 +24,7 @@ import {
 } from '/assets/js/firebase.js';
 import {
   iniciarPagina, normalizarEstacion, nombreEstacion, formatearTiempo, formatearFecha,
-  anotarSubidaAbierta, VERSION_LEGAL, pedirReaceptacion, kmEstimados,
+  VERSION_LEGAL, pedirReaceptacion, kmEstimados,
   atajoCompartir,
 } from '/assets/js/ui.js';
 import { id, el, icono, reemplazar, abrirHoja, avisar } from '/assets/js/dom.js';
@@ -44,7 +45,7 @@ import { sumarDias } from '/assets/js/anillo.js';
 import { encuestaBici } from '/assets/js/encuesta-bici.js';
 
 iniciarPagina('subir');
-anotarSubidaAbierta();
+
 
 const CUPO = LIMITES_CLIENTE.VIAJES_POR_DIA;
 const TOPE = CUPO + LIMITES_CLIENTE.VIAJES_SIN_PUNTOS_POR_DIA;
@@ -69,11 +70,16 @@ const llevaHoy = () => cupo?.viajes || 0;
 
 // --- Pasos ----------------------------------------------------------------------
 
+let pasoAnterior = 'inicio';
 function mostrar(paso) {
   for (const p of PASOS) id(`s-${p}`).classList.toggle('oculto', p !== paso);
   // En movil, fuera del inicio no hay barra: cada paso es una pantalla entera.
   document.body.classList.toggle('en-paso', paso !== 'inicio');
   window.scrollTo(0, 0);
+  if (paso !== 'leyendo' && paso !== pasoAnterior) {
+    deslizar(id('s-' + paso), paso === 'inicio' ? -1 : 1);
+  }
+  pasoAnterior = paso;
 }
 
 /** Barra superior de los pasos: cerrar, titulo y, si hay, la miniatura. */
@@ -161,29 +167,35 @@ onAuthStateChanged(auth, async (usuario) => {
   perfil = snap.exists() ? { uid: usuario.uid, ...snap.data() } : { uid: usuario.uid, sinPerfil: true };
 
   if (!perfil.sinPerfil) {
-    // Al aceptar se quita el bloqueo sin recargar.
+    try { cupo = await leerCupo(); } catch { cupo = null; /* sin contador se sube igual; lo cuenta el worker */ }
+    // Al aceptar se recupera también la foto que ya había elegido.
     pedirReaceptacion(perfil, async () => {
       await aceptarLegal();
       perfil.consentimiento = { ...perfil.consentimiento, terminos: { version: VERSION_LEGAL } };
-      pintarInicio();
+      await iniciarCaptura();
     });
-    try { cupo = await leerCupo(); } catch { cupo = null; /* sin contador se sube igual; lo cuenta el worker */ }
     configGeneral().then((c) => { rutaDelDia = c?.rutaDestacada || null; }).catch(() => { /* sin ruta del dia, no se anuncia */ });
   }
 
   // El embudo de subida (abierta -> con foto -> enviada) es LA medida de
   // friccion del producto: donde se cae la gente entre querer subir y subir.
   anotar('subida_abierta');
+  await iniciarCaptura();
+});
+
+async function iniciarCaptura() {
   pintarInicio();
 
   // Llega con una captura ya elegida: desde el + de otra pantalla, pegada,
   // soltada o compartida desde Fotos (share_target, sw.js).
-  if (!bloqueo() && new URLSearchParams(location.search).has('pendiente')) {
+  const params = new URLSearchParams(location.search);
+  if (!bloqueo() && (params.has('pendiente') || params.has('elegir'))) {
     history.replaceState(null, '', '/subir/');
-    const pendientes = await tomarPendiente();
+    const pendientes = params.has('pendiente') ? await tomarPendiente() : [];
     if (pendientes.length) elegirFicheros(pendientes);
+    else avisar('No pudimos recuperar la imagen. Elige la captura aquí.');
   }
-});
+}
 
 // --- 3a · Inicio ------------------------------------------------------------------
 

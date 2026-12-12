@@ -15,10 +15,10 @@ import { leerCache, guardarCache } from '/assets/js/cache.js';
 import { pintarMapaFondo } from '/assets/js/mapa-fondo.js';
 import { ESTACIONES } from '/assets/data/estaciones.js';
 import { PALABRAS_PROHIBIDAS } from '/assets/data/palabras-prohibidas.js';
-import { ofrecerInstalacion, guardarResumenOffline } from '/assets/js/instalar.js';
+import { ofrecerInstalacion, guardarResumenOffline, leerResumenOffline } from '/assets/js/instalar.js';
 import { canjePendiente } from '/assets/js/canje-pendiente.js';
 import { traerAgregado } from '/assets/js/agregados.js';
-import { pintarHoy, miGrupo, nombreGrupo } from '/assets/js/hoy.js';
+import { pintarHoy, pintarResumen, miGrupo, nombreGrupo } from '/assets/js/hoy.js';
 import { ofrecerAvisos } from '/assets/js/push.js';
 import { ofrecerApoyo } from '/assets/js/tienda.js';
 import { anotar, volcar } from '/assets/js/metricas.js';
@@ -140,9 +140,20 @@ onAuthStateChanged(auth, async (usuario) => {
 
   landing.classList.add('oculto');
   panel.classList.remove('oculto');
+  const anterior = leerResumenOffline();
+  const previo = anterior?.uid === usuario.uid ? anterior : null;
+  if (previo) {
+    sinNavegacion(false);
+    pintarResumen(previo);
+    if (!navigator.onLine) {
+      window.addEventListener('online', () => location.reload(), { once: true });
+      return;
+    }
+  }
 
   try {
     const perfil = await getDoc(doc(db, 'usuarios', usuario.uid));
+    if (auth.currentUser?.uid !== usuario.uid) return;
 
     // Si el alta se corto entre crear la cuenta en Auth y crear el perfil, la
     // sesion quedaba viva pero inservible: no se podia subir nada y no habia
@@ -163,7 +174,7 @@ onAuthStateChanged(auth, async (usuario) => {
 
     // Copia minima para /offline/ y para la ficha del lateral (08). Son datos
     // propios y no salen de este movil. El grupo se añade cuando se sabe.
-    guardarResumenOffline(datos);
+    guardarResumenOffline(datos, { uid: usuario.uid });
 
     // Solo sale si ya ha subido un viaje, si no esta instalada ya y si no dijo
     // que no antes.
@@ -194,13 +205,14 @@ onAuthStateChanged(auth, async (usuario) => {
       ]));
     }
 
-    await pintarHoy(usuario, datos);
+    await pintarHoy(usuario, datos, previo);
 
     miGrupo(datos.username).then((grupo) => {
-      if (grupo?.yo) guardarResumenOffline(datos, { grupo: nombreGrupo(grupo.clave), puestoGrupo: grupo.yo.pos });
+      if (grupo?.yo && auth.currentUser?.uid === usuario.uid) guardarResumenOffline(datos, { uid: usuario.uid, grupo: nombreGrupo(grupo.clave), puestoGrupo: grupo.yo.pos });
     }).catch(() => { /* sin grupo, la ficha del lateral enseña solo la division */ });
   } catch (error) {
     console.debug('No se ha podido cargar el perfil', error);
+    if (previo) { pintarResumen(previo, true); return; }
     estado(id('mensaje'), 'No hemos podido cargar tu perfil. Vuelve a intentarlo.', 'error');
   }
 });

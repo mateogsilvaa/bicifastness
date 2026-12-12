@@ -6,15 +6,18 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
+    "mcp": "node supervision.js",
     "worker": "node worker.js",
     "worker:simular": "node worker.js --simular"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "firebase-admin": "^12.7.0",
     "nodemailer": "^10.0.12",
     "sharp": "^0.33.5",
     "tesseract.js": "^7.0.0",
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "zod": "^3.25.76"
   },
   "engines": {
     "node": "20"

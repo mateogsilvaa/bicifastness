@@ -11,6 +11,7 @@
 import { iniciarPagina, aplicarTema } from '/assets/js/ui.js';
 import { escudoClan } from '/assets/js/escudo-clan.js';
 import { id, el, icono, estado, reemplazar } from '/assets/js/dom.js';
+import { ultimaTabla } from '/assets/js/tablas-offline.js';
 import { traerAgregado } from '/assets/js/agregados.js';
 import { auth, onAuthStateChanged, db, doc, getDoc } from '/assets/js/firebase.js';
 import { iniciar as iniciarMiClan, pedirEntrada, datosMiClan, verFicha } from '/assets/js/mi-clan.js';
@@ -461,25 +462,33 @@ onAuthStateChanged(auth, async (u) => {
 
 async function cargar() {
   fichaVacia();
+  if (!navigator.onLine) window.addEventListener('online', () => location.reload(), { once: true });
   try {
-    // UNA lectura del agregado, no 631 documentos (#27, docs/COSTE.md).
-    const [agregado, geojson, ranking] = await Promise.all([
-      traerAgregado('mapa'),
-      fetch('/data/emt.geojson').then((r) => {
-        if (!r.ok) throw new Error('No se ha podido cargar el mapa de estaciones.');
-        return r.json();
-      }),
-      traerAgregado('ranking-clanes').catch(() => null),
-    ]);
-    rankingClanes = ranking?.filas || [];
-    porClan = new Map(Object.entries(agregado?.clanes || {}));
-    porEstacion = new Map(Object.entries(agregado?.estaciones || {}).map(([n, e]) => [n, {
-      clanDominante: e.clan || null,
-      lider: e.lider || null,
-      cuota: e.cuota || {},
-      enDisputa: Boolean(e.disputa),
-    }]));
+    mapa.getContainer().setAttribute('aria-busy', 'true');
+    const pendientes = Promise.all(['mapa', 'ranking-clanes'].map(async (nombre) => {
+      if (!navigator.onLine) return ultimaTabla(nombre);
+      try { return await traerAgregado(nombre); }
+      catch {
+        estado(id('mensaje'), 'Sin datos en directo. Mostramos las últimas estaciones disponibles.', 'aviso');
+        return ultimaTabla(nombre);
+      }
+    }));
+    const respuesta = await fetch('/data/emt.geojson');
+    if (!respuesta.ok) throw new Error('No se han podido cargar las estaciones.');
+    const geojson = await respuesta.json();
     estaciones = geojson.features || [];
+    aplicarDatos(ultimaTabla('mapa'), ultimaTabla('ranking-clanes'));
+
+    function aplicarDatos(agregado, ranking) {
+      rankingClanes = ranking?.filas || [];
+      porClan = new Map(Object.entries(agregado?.clanes || {}));
+      porEstacion = new Map(Object.entries(agregado?.estaciones || {}).map(([n, e]) => [n, {
+        clanDominante: e.clan || null,
+        lider: e.lider || null,
+        cuota: e.cuota || {},
+        enDisputa: Boolean(e.disputa),
+      }]));
+    }
 
     L.geoJSON(geojson, {
       pointToLayer: (feature, latlng) => L.circleMarker(latlng, estiloEstacion(String(feature.properties.number || ''))),
@@ -490,15 +499,17 @@ async function cargar() {
         capa.on('click', () => elegir(feature.properties));
         // Sin esto, el mapa entero queda fuera del alcance del teclado.
         capa.options.keyboard = true;
-        const stats = porEstacion.get(numero);
-        const dueno = stats?.clanDominante ? porClan.get(stats.clanDominante)?.nombre : null;
-        const cuota = dueno ? Math.round(stats.cuota[stats.clanDominante] || 0) : null;
-        const base = `${nombreLimpio(feature.properties.Name, numero)}${dueno ? ` · ${dueno} · ${cuota}` : stats?.enDisputa ? ' · en disputa' : ''}`;
-        capa.bindTooltip(base, { className: 'tooltip-mapa', direction: 'top' });
+        const etiqueta = () => {
+          const stats = porEstacion.get(numero);
+          const dueno = stats?.clanDominante ? porClan.get(stats.clanDominante)?.nombre : null;
+          const cuota = dueno ? Math.round(stats.cuota[stats.clanDominante] || 0) : null;
+          return `${nombreLimpio(feature.properties.Name, numero)}${dueno ? ` · ${dueno} · ${cuota}` : stats?.enDisputa ? ' · en disputa' : ''}`;
+        };
+        capa.bindTooltip(etiqueta, { className: 'tooltip-mapa', direction: 'top' });
         // Al pasar por encima, con las bicis de ahora si ya se han pedido.
         capa.on('mouseover', () => {
           const d = ultimasBicis?.estaciones?.[claveEstacion(numero)];
-          capa.setTooltipContent(d ? `${base} · ${textoBicis(d)}` : base);
+          capa.setTooltipContent(d ? `${etiqueta()} · ${textoBicis(d)}` : etiqueta());
         });
       },
     }).addTo(mapa);
@@ -516,9 +527,15 @@ async function cargar() {
     if (feature) elegir(feature.properties, { centrar: true });
     else mostrar(parametros.get('tab') || (parametros.get('clan') ? 'clanes' : 'estaciones'), { recordar: false });
     if (parametros.get('tab') || parametros.get('clan')) altura(parametros.get('tab') === 'estaciones' ? 'media' : 'completa');
+    aplicarDatos(...await pendientes);
+    repintarPuntos();
+    const actual = estaciones.find((f) => String(f.properties.number) === elegida);
+    if (actual) pintarEstacion(actual.properties);
   } catch (error) {
     console.debug('No se ha podido cargar el territorio', error);
     estado(id('mensaje'), 'No hemos podido cargar el mapa. Vuelve a intentarlo.', 'error');
+  } finally {
+    mapa.getContainer().removeAttribute('aria-busy');
   }
 }
 
